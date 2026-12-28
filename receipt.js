@@ -227,42 +227,69 @@
   function addLine() { rows.push({name:'',productId:'',qty:1,price:'',unit:'',category:'Alimentación',loc:'Despensa',expiry:'',etype:'Caducidad',stock:false,confidence:null}); drawRows(); }
 
   function saveReceipt() {
-    const store = $('receiptStore').value.trim(), date = $('receiptDate').value;
-    const total = Number($('receiptTotal').value), discount = Number($('receiptDiscount').value || 0);
-    if (!date || !Number.isFinite(total) || total <= 0) { message('Indica una fecha y un total válido mayor que cero antes de guardar.'); return; }
-    const named = rows.filter(r => String(r.name || '').trim() && Number(r.qty) > 0);
-    const missingPrice = named.filter(r => String(r.price == null ? '' : r.price).trim() === '' || !Number.isFinite(Number(r.price)) || Number(r.price) < 0);
-    if (missingPrice.length) { message('Hay ' + missingPrice.length + ' línea(s) sin precio válido. Complétalas o elimínalas antes de guardar.'); return; }
-    const missingExpiry = named.filter(r => r.stock && (r.category || 'Alimentación') === 'Alimentación' && !r.expiry);
-    if (missingExpiry.length) { message('Indica la fecha de caducidad o consumo preferente de los alimentos que vas a añadir al inventario.'); return; }
-    if (!named.length) { message('Añade al menos una línea con producto y precio.'); return; }
-    db.receipts = db.receipts || [];
-    db.receiptAliases = db.receiptAliases || {};
-    db.receipts.push({id:uid(),store,date,total,discount,lines:named.map(r=>({...r,name:String(r.name).trim(),qty:Number(r.qty),price:Number(r.price),stock:!!r.stock}))});
-    for (const line of db.receipts[db.receipts.length - 1].lines) {
-      const selected = db.products.find(p => p.id === line.productId);
-      if (selected) db.receiptAliases[productKey(line.name)] = selected.id;
-      if (!line.stock) continue;
-      const name = line.name;
-      let product = selected || db.products.find(p => productKey(p.name) === productKey(name));
-      if (!product) {
-        product = {id:uid(),name,cat:line.category || 'Alimentación',loc:line.loc || ((line.category || 'Alimentación') === 'Limpieza' ? 'Limpieza' : (line.category || 'Alimentación') === 'Higiene' ? 'Baño' : (line.category || 'Alimentación') === 'Otros' ? 'Otro' : 'Despensa'),unit:line.unit || 'unidades',min:0,target:0};
-        db.products.push(product);
-      } else {
-        if (line.category) product.cat = line.category;
-        if (line.loc) product.loc = line.loc;
+    const button = $('saveReceipt');
+    try {
+      // Recoger directamente los valores visibles antes de validar/guardar.
+      const storeEl=$('receiptStore'), dateEl=$('receiptDate'), totalEl=$('receiptTotal'), discountEl=$('receiptDiscount');
+      if (!storeEl || !dateEl || !totalEl || !discountEl) throw new Error('Faltan campos del ticket. Recarga la aplicación e inténtalo de nuevo.');
+      const store=storeEl.value.trim(), date=dateEl.value;
+      const total=Number(totalEl.value), discount=Number(discountEl.value || 0);
+      if (!date || totalEl.value.trim()==='' || !Number.isFinite(total) || total<=0) {
+        message('No se ha guardado: indica una fecha y un total válido mayor que cero.');
+        totalEl.focus(); return;
       }
-      const qty = Number(line.qty);
-      db.lots.push({id:uid(),pid:product.id,qty,initial:qty,date,expiry:line.expiry || '',etype:line.etype || 'Caducidad',cost:Number(line.price),origin:'Compra'});
-      db.moves.push({id:uid(),pid:product.id,date,qty,reason:'Entrada: Compra'});
-      if (db.shopDone) delete db.shopDone[product.id];
-      if (db.snooze) delete db.snooze[product.id];
-    }
-    if (save()) {
-      message('Ticket guardado en el historial. Solo se han añadido al inventario las líneas que has marcado.');
-      rows=[]; drawRows(); $('receiptImage').value=''; $('receiptRaw').textContent='';
-      $('receiptStore').value=''; $('receiptDate').value=''; $('receiptTotal').value=''; $('receiptDiscount').value='0';
+      // Asegurar que todas las ediciones visibles llegan al modelo, incluso en Safari.
+      const host=$('receiptRows');
+      if(host) host.querySelectorAll('[data-i]').forEach(el=>{
+        const i=Number(el.dataset.i), key=el.dataset.k;
+        if(rows[i]) rows[i][key]=key==='stock'?el.checked:el.value;
+      });
+      const named=rows.filter(x=>String(x.name||'').trim() && Number(x.qty)>0);
+      const missingPrice=named.filter(x=>String(x.price==null?'':x.price).trim()==='' || !Number.isFinite(Number(x.price)) || Number(x.price)<0);
+      if(missingPrice.length) {
+        message('No se ha guardado: hay '+missingPrice.length+' línea(s) sin precio válido. Completa el precio o elimina esas líneas.');
+        const first=host && host.querySelector('[data-k="price"]'); if(first) first.focus(); return;
+      }
+      const missingExpiry=named.filter(x=>x.stock && (x.category||'Alimentación')==='Alimentación' && !x.expiry);
+      if(missingExpiry.length) {
+        message('No se ha guardado: indica la fecha de caducidad/consumo preferente de los alimentos que añadirás al inventario.');
+        const first=host && host.querySelector('[data-k="expiry"]'); if(first) first.focus(); return;
+      }
+      if(!named.length) { message('No se ha guardado: añade al menos una línea con producto y precio.'); return; }
+      db.receipts=db.receipts||[]; db.receiptAliases=db.receiptAliases||{};
+      db.lots=db.lots||[]; db.moves=db.moves||[]; db.products=db.products||[];
+      const receipt={id:uid(),store,date,total,discount,lines:named.map(x=>({...x,name:String(x.name).trim(),qty:Number(x.qty),price:Number(x.price),stock:!!x.stock}))};
+      db.receipts.push(receipt);
+      for(const line of receipt.lines) {
+        const selected=db.products.find(p=>p.id===line.productId);
+        if(selected) db.receiptAliases[productKey(line.name)]=selected.id;
+        if(!line.stock) continue;
+        let product=selected||db.products.find(p=>productKey(p.name)===productKey(line.name));
+        if(!product) {
+          product={id:uid(),name:line.name,cat:line.category||'Alimentación',loc:line.loc||((line.category||'Alimentación')==='Limpieza'?'Limpieza':(line.category||'Alimentación')==='Higiene'?'Baño':(line.category||'Alimentación')==='Otros'?'Otro':'Despensa'),unit:line.unit||'unidades',min:0,target:0};
+          db.products.push(product);
+        } else {
+          if(line.category) product.cat=line.category;
+          if(line.loc) product.loc=line.loc;
+        }
+        const qty=Number(line.qty);
+        db.lots.push({id:uid(),pid:product.id,qty,initial:qty,date,expiry:line.expiry||'',etype:line.etype||'Caducidad',cost:Number(line.price),origin:'Compra'});
+        db.moves.push({id:uid(),pid:product.id,date,qty,reason:'Entrada: Compra'});
+        if(db.shopDone) delete db.shopDone[product.id];
+        if(db.snooze) delete db.snooze[product.id];
+      }
+      if(!save()) { message('No se pudo guardar en el dispositivo. Tus datos siguen en pantalla; exporta una copia antes de cerrar.'); return; }
+      message('¡Ticket guardado! Ya aparece en el historial. Solo se han añadido al inventario las líneas marcadas.');
+      rows=[]; drawRows();
+      if($('receiptImage')) $('receiptImage').value='';
+      if($('receiptRaw')) $('receiptRaw').textContent='';
+      storeEl.value=''; dateEl.value=''; totalEl.value=''; discountEl.value='0';
       renderReceipts();
+    } catch(error) {
+      console.error('Error guardando ticket:',error);
+      message('No se ha podido guardar el ticket: '+(error && error.message ? error.message : 'error inesperado')+'. No cierres la aplicación; revisa los datos e inténtalo otra vez.');
+    } finally {
+      if(button) button.disabled=false;
     }
   }
   function renderReceipts() {
@@ -277,15 +304,19 @@
       '</small></article>'
     ).join('') || '<p>Aún no hay tickets guardados.</p>';
   }
-  window.addEventListener('load', function () {
-    if (!$('scanReceipt')) return;
+  function initReceiptUI() {
+    if (!$('scanReceipt') || $('scanReceipt').dataset.receiptReady) return;
+    $('scanReceipt').dataset.receiptReady='1';
     $('scanReceipt').addEventListener('click', scan);
     $('addReceiptLine').addEventListener('click', addLine);
-    $('saveReceipt').addEventListener('click', saveReceipt);
+    $('saveReceipt').addEventListener('click', function(event){ event.preventDefault(); saveReceipt(); });
     renderReceipts();
-    if (typeof window.render === 'function') {
-      const originalRender = window.render;
-      window.render = function () { originalRender.apply(this, arguments); renderReceipts(); };
+    if (typeof window.render === 'function' && !window.render.receiptWrapped) {
+      const originalRender=window.render;
+      const wrapped=function(){ originalRender.apply(this,arguments); renderReceipts(); };
+      wrapped.receiptWrapped=true; window.render=wrapped;
     }
-  });
+  }
+  if(document.readyState==='loading') document.addEventListener('DOMContentLoaded',initReceiptUI,{once:true});
+  else initReceiptUI();
 })();
