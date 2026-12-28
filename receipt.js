@@ -226,6 +226,7 @@
   }
   function addLine() { rows.push({name:'',productId:'',qty:1,price:'',unit:'',category:'Alimentación',loc:'Despensa',expiry:'',etype:'Caducidad',stock:false,confidence:null}); drawRows(); }
 
+  function parseReceiptNumber(value) { const raw=String(value==null?'':value).trim().replace(/\s/g,'').replace(',','.'); return raw ? Number(raw) : NaN; }
   function saveReceipt() {
     const button = $('saveReceipt');
     try {
@@ -245,10 +246,12 @@
         if(rows[i]) rows[i][key]=key==='stock'?el.checked:el.value;
       });
       const named=rows.filter(x=>String(x.name||'').trim() && Number(x.qty)>0);
-      const missingPrice=named.filter(x=>String(x.price==null?'':x.price).trim()==='' || !Number.isFinite(Number(x.price)) || Number(x.price)<0);
+      const missingPrice=named.map((r,index)=>({r,index})).filter(x=>!Number.isFinite(parseReceiptNumber(x.r.price))||parseReceiptNumber(x.r.price)<0);
       if(missingPrice.length) {
-        message('No se ha guardado: hay '+missingPrice.length+' línea(s) sin precio válido. Completa el precio o elimina esas líneas.');
-        const first=host && host.querySelector('[data-k="price"]'); if(first) first.focus(); return;
+        const bad=missingPrice[0];
+        message('No se ha guardado. Revisa el precio de la línea '+(bad.index+1)+': '+String(bad.r.name).trim()+'. Acepto coma o punto, por ejemplo 3,50 o 3.50.');
+        const field=host&&host.querySelector('[data-i="'+bad.index+'"][data-k="price"]');
+        if(field){field.focus();if(field.select)field.select();} return;
       }
       const missingExpiry=named.filter(x=>x.stock && (x.category||'Alimentación')==='Alimentación' && !x.expiry);
       if(missingExpiry.length) {
@@ -258,7 +261,7 @@
       if(!named.length) { message('No se ha guardado: añade al menos una línea con producto y precio.'); return; }
       db.receipts=db.receipts||[]; db.receiptAliases=db.receiptAliases||{};
       db.lots=db.lots||[]; db.moves=db.moves||[]; db.products=db.products||[];
-      const receipt={id:uid(),store,date,total,discount,lines:named.map(x=>({...x,name:String(x.name).trim(),qty:Number(x.qty),price:Number(x.price),stock:!!x.stock}))};
+      const receipt={id:uid(),store,date,total,discount,lines:named.map(x=>({...x,name:String(x.name).trim(),qty:Number(x.qty),price:parseReceiptNumber(x.price),stock:!!x.stock}))};
       db.receipts.push(receipt);
       for(const line of receipt.lines) {
         const selected=db.products.find(p=>p.id===line.productId);
