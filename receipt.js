@@ -203,7 +203,13 @@
       message('Indica una fecha y un total válido antes de guardar.');
       return;
     }
-    const valid = rows.filter(r => String(r.name || '').trim() && Number(r.qty) > 0 && Number(r.price) >= 0);
+    const named = rows.filter(r => String(r.name || '').trim() && Number(r.qty) > 0);
+    const missingPrice = named.filter(r => String(r.price == null ? '' : r.price).trim() === '' || !Number.isFinite(Number(r.price)) || Number(r.price) < 0);
+    if (missingPrice.length) {
+      message('Hay ' + missingPrice.length + ' artículo(s) sin precio reconocido. Complétalo(s) antes de guardar para no registrar importes incorrectos.');
+      return;
+    }
+    const valid = named;
     if (!valid.length) {
       message('Añade al menos una línea con producto y precio.');
       return;
