@@ -34,6 +34,8 @@
       '<div><label>Cantidad</label><input data-i="' + i + '" data-k="qty" type="number" min="0.001" step="any" value="' + safe(r.qty) + '"></div></div>' +
       '<label>Tipo de producto</label><select data-i="' + i + '" data-k="category">' +
       ['Alimentación','Limpieza','Higiene','Otros'].map(v => '<option' + ((r.category || 'Alimentación') === v ? ' selected' : '') + '>' + v + '</option>').join('') + '</select>' +
+      '<label>Ubicación</label><select data-i="' + i + '" data-k="loc">' +
+      ['Nevera','Despensa','Congelador','Baño','Limpieza','Otro'].map(v => '<option' + ((r.loc || 'Despensa') === v ? ' selected' : '') + '>' + v + '</option>').join('') + '</select>' +
       '<label>Unidad / formato (opcional)</label><input data-i="' + i + '" data-k="unit" value="' + safe(r.unit || '') + '" placeholder="unidades, pack de 6…">' +
       '<div class="two"><div><label>Fecha de caducidad / consumo preferente</label><input data-i="' + i + '" data-k="expiry" type="date" value="' + safe(r.expiry || '') + '"' + ((r.category || 'Alimentación') === 'Alimentación' ? '' : ' disabled') + '></div>' +
       '<div><label>Tipo de fecha</label><select data-i="' + i + '" data-k="etype"' + ((r.category || 'Alimentación') === 'Alimentación' ? '' : ' disabled') + '><option' + ((r.etype || 'Caducidad') === 'Caducidad' ? ' selected' : '') + '>Caducidad</option><option' + (r.etype === 'Consumo preferente' ? ' selected' : '') + '>Consumo preferente</option></select></div></div>' +
@@ -45,9 +47,14 @@
       const i = Number(el.dataset.i), key = el.dataset.k;
       if (!rows[i]) return;
       rows[i][key] = key === 'stock' ? el.checked : el.value;
-      if (key === 'productId' && el.value) { const p = db.products.find(x => x.id === el.value); if (p) rows[i].category = p.cat || rows[i].category; }
+      if (key === 'productId') {
+        const p = db.products.find(x => x.id === el.value);
+        if (p) { rows[i].category = p.cat || rows[i].category; rows[i].loc = p.loc || rows[i].loc || 'Despensa'; }
+        drawRows();
+      }
       if (key === 'category') {
         if (el.value !== 'Alimentación') { rows[i].expiry = ''; rows[i].etype = 'Caducidad'; }
+        if (!rows[i].productId) rows[i].loc = el.value === 'Limpieza' ? 'Limpieza' : el.value === 'Higiene' ? 'Baño' : el.value === 'Alimentación' ? 'Despensa' : 'Otro';
         drawRows();
       }
     }));
@@ -108,7 +115,7 @@
     function add(name,price,qty,confidence) {
       const clean=tidyName(name);
       if(clean.length<3||!/[A-Za-zÀ-ÿ]{2}/.test(clean)||isNoise(clean)) return null;
-      const row={name:clean,qty:qty||1,price:price||'',unit:'',category:'Alimentación',expiry:'',etype:'Caducidad',stock:false,confidence};
+      const row={name:clean,qty:qty||1,price:price||'',unit:'',category:'Alimentación',loc:'Despensa',expiry:'',etype:'Caducidad',stock:false,confidence};
       row.productId = suggestedProduct(row);
       found.push(row); return row;
     }
@@ -217,7 +224,7 @@
       message(error && error.message ? error.message : 'Ha ocurrido un error al leer el ticket. Inténtalo de nuevo.');
     } finally { if (button) button.disabled = false; }
   }
-  function addLine() { rows.push({name:'',productId:'',qty:1,price:'',unit:'',category:'Alimentación',expiry:'',etype:'Caducidad',stock:false,confidence:null}); drawRows(); }
+  function addLine() { rows.push({name:'',productId:'',qty:1,price:'',unit:'',category:'Alimentación',loc:'Despensa',expiry:'',etype:'Caducidad',stock:false,confidence:null}); drawRows(); }
 
   function saveReceipt() {
     const store = $('receiptStore').value.trim(), date = $('receiptDate').value;
@@ -239,8 +246,11 @@
       const name = line.name;
       let product = selected || db.products.find(p => productKey(p.name) === productKey(name));
       if (!product) {
-        product = {id:uid(),name,cat:line.category || 'Alimentación',loc:(line.category || 'Alimentación') === 'Limpieza' ? 'Limpieza' : (line.category || 'Alimentación') === 'Higiene' ? 'Baño' : 'Despensa',unit:line.unit || 'unidades',min:0,target:0};
+        product = {id:uid(),name,cat:line.category || 'Alimentación',loc:line.loc || ((line.category || 'Alimentación') === 'Limpieza' ? 'Limpieza' : (line.category || 'Alimentación') === 'Higiene' ? 'Baño' : (line.category || 'Alimentación') === 'Otros' ? 'Otro' : 'Despensa'),unit:line.unit || 'unidades',min:0,target:0};
         db.products.push(product);
+      } else {
+        if (line.category) product.cat = line.category;
+        if (line.loc) product.loc = line.loc;
       }
       const qty = Number(line.qty);
       db.lots.push({id:uid(),pid:product.id,qty,initial:qty,date,expiry:line.expiry || '',etype:line.etype || 'Caducidad',cost:Number(line.price),origin:'Compra'});
