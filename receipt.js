@@ -50,8 +50,105 @@
   function isNoise(s) {
     const t = normalizeLine(s).toLocaleLowerCase('es');
     if (!t || /^[\d\s.,:/€-]+$/.test(t)) return true;
-    return /^(?:total|tota|subtotal|iva|base imponible|descuento|ahorro|tarjeta|efectivo|cambio|gracias|lidl\s*plus|promo|art[ií]culos?|unidades?|fecha|hora|cajero|ticket|factura|operaci[oó]n|www\.|https?:|calle\b|avda?\.?\b|avenida\b|plaza\b|c[oó]digo|tel[eé]fono\b|nif\b|cif\b|comercio\b|num\.?\s|m[eé]todo de pago|venta\b|recibo\b|atenci[oó]n|devoluci[oó]n|ahorro total|con\s+lidl|lidl\s*pay)\b/i.test(t) ||
-      /\b(?:total\s+a\s+pagar|importe\s+total|lidl\s*plus|promo\s+lidl|recibo\s+para|ahorro\s+total|m[eé]todo\s+de\s+pago)\b/i.test(t);
+    return /^(?:total|tota|subtotal|iva|base imponible|descuento|ahorro|tarjeta|efectivo|cambio|gracias|lidl\s*plus|promo|art[ií]culos?|unidades?|fecha|hora|cajero|ticket|factura|operaci[oó]n|www\.|https?:|calle\b|avda?\.?\b|avenida\b|plaza\b|c[oó]digo|tel[eé]fono\b|nif\b|cif\b|comercio\b|num\.?\s|m[eé]todo de pago|venta\b|recibo\b|atenci[oó]n|devoluci[oó]n|ahorro total|con\s+lidl|lidl\s*pay|lidl\s+pay|caja\b|importe\b|l[eí]nea\b)\b/i.test(t) ||
+      /\b(?:total\s+a\s+pagar|importe\s+total|lidl\s*plus|promo\s+lidl|recibo\s+para|ahorro\s+total|m[eé]todo\s+de\s+pago)\b/i.test(t) ||
+      /^\d{4,6}\s+[a-záéíóúñ]/i.test(t) ||
+      /^(?:[-—–|:;,.]+\s*)+$/.test(t);
+  }
+
+  function buildOCRLines(data) {
+    // El texto plano de Tesseract conserva los saltos de línea reales del ticket.
+    // Se prioriza frente a cajas que en algunos móviles agrupan bloques incorrectamente.
+    const raw = String(data && data.text || '');
+    const textLines = raw.split(/\r?\n/).map(text => ({text:normalizeLine(text),confidence:null,top:0,left:0})).filter(x=>x.text);
+    if (textLines.length > 1) return textLines;
+
+    if (data && Array.isArray(data.lines) && data.lines.length > 1) {
+      return data.lines.map(line => ({
+        text: normalizeLine(line.text),
+        confidence: Number.isFinite(line.confidence) ? line.confidence : null,
+        top: line.bbox && Number.isFinite(line.bbox.y0) ? line.bbox.y0 : 0,
+        left: line.bbox && Number.isFinite(line.bbox.x0) ? line.bbox.x0 : 0
+      })).filter(x => x.text);
+    }
+    if (data && Array.isArray(data.words) && data.words.length) {
+      const groups = new Map();
+      data.words.forEach(w => {
+        const key = [w.block_num, w.par_num, w.line_num].join('-');
+        if (!groups.has(key)) groups.set(key, {words:[], top:w.bbox ? w.bbox.y0 : 0, left:w.bbox ? w.bbox.x0 : 0});
+        groups.get(key).words.push(w);
+      });
+      const wordLines = Array.from(groups.values()).map(g => ({
+        text: normalizeLine(g.words.sort((a,b) => (a.bbox?.x0 || 0) - (b.bbox?.x0 || 0)).map(w => w.text).join(' ')),
+        confidence: g.words.reduce((a,w) => a + (Number(w.confidence) || 0), 0) / g.words.length,
+        top:g.top, left:g.left
+      })).sort((a,b) => a.top-b.top || a.left-b.left);
+      if (wordLines.length) return wordLines.filter(x => x.text);
+    }
+    return textLines;
+  }
+
+  function parseLines(data) {
+    const allLines = buildOCRLines(data);
+    const found = [];
+    const unmatched = [];
+
+    // En tickets Lidl, la zona de artículos está entre los datos fiscales de cabecera
+    // y el primer total. Esto evita convertir dirección, pago y publicidad en productos.
+    let start = 0;
+    const nifIndex = allLines.findIndex(x => /\b(?:NIF|CIF)\b/i.test(x.text));
+    if (nifIndex >= 0) start = nifIndex + 1;
+    const totalIndex = allLines.findIndex((x,i) => i >= start && /^(?:TOTA(?:L)?\b|TOTAL\b|SUBTOTAL\b|IMPORTE\b|LIDL\s*PAY\b)/i.test(x.text));
+    let end = totalIndex >= 0 ? totalIndex : allLines.length;
+
+    // Si hay cabecera reconocible, no procesar lo que queda fuera de la zona de artículos.
+    const section = allLines.slice(start,end);
+    const hasHeader = nifIndex >= 0;
+    const candidateLines = hasHeader ? section : allLines;
+
+    function add(name, price, qty, confidence) {
+      const clean = tidyName(name);
+      if (clean.length < 3 || !/[A-Za-zÀ-ÿ]{2}/.test(clean) || isNoise(clean)) return null;
+      const row = {name:clean, qty:qty || 1, price:price || '', unit:'', category:'Alimentación', expiry:'', etype:'Caducidad', stock:false, confidence};
+      found.push(row);
+      return row;
+    }
+
+    let lastProduct = null;
+    for (const item of candidateLines) {
+      const line = normalizeLine(item.text);
+      if (!line || isNoise(line)) continue;
+      if (/\b(?:promo|lidl\s*plus|con\s+lidl)\b/i.test(line)) continue;
+
+      const unit = line.match(/^(\d+(?:[,.]\d+)?)\s*[x×]\s*(\d{1,3}[,.]\d{2})\s*(?:EUR|€)?(?:\s|$)/i);
+      if (unit) {
+        const qty = Number(unit[1].replace(',', '.'));
+        const unitPrice = Number(unit[2].replace(',', '.'));
+        if (lastProduct && !lastProduct.price) {
+          lastProduct.qty = qty;
+          lastProduct.price = (qty * unitPrice).toFixed(2);
+          if (item.confidence != null && lastProduct.confidence != null) lastProduct.confidence = Math.min(lastProduct.confidence, item.confidence);
+        }
+        continue;
+      }
+
+      // Precio únicamente si aparece con dos decimales legibles al final del renglón.
+      const amount = line.match(/(?:^|\s)(\d{1,4})\s*[,.\/，]\s*(\d{2})(?:\s*€|\s*EUR)?\s*$/i);
+      if (amount) {
+        const price = Number(amount[1] + '.' + amount[2]).toFixed(2);
+        const name = tidyName(line.slice(0, amount.index));
+        if (name && !isNoise(name)) lastProduct = add(name, price, quantityFrom(line), item.confidence) || lastProduct;
+        continue;
+      }
+
+      // En la sección de artículos, cada renglón textual es un candidato independiente.
+      const clean = tidyName(line);
+      if (clean && !isNoise(clean) && /[A-Za-zÀ-ÿ]{2}/.test(clean)) {
+        lastProduct = add(clean, '', quantityFrom(line), item.confidence) || lastProduct;
+      }
+    }
+    lastUnmatched = unmatched;
+    return found;
   }
   function moneyAtEnd(s) {
     // Solo acepta un importe al final de la fila; evita confundir códigos y cantidades con precios.
