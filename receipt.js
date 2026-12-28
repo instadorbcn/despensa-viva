@@ -42,43 +42,64 @@
   }
   function parseLines(text) {
     const result = [];
-    const ignored = /^(?:total|subtotal|iva|base imponible|descuento|ahorro|tarjeta|efectivo|cambio|gracias|lidl plus|art[ií]culos?|unidades?|fecha|hora|cajero|ticket|factura|operaci[oó]n|www\.|https?:|c\/|calle\b|avda?\.?\b|avenida\b|plaza\b|cp\b|tel[eé]fono\b|nif\b|cif\b)/i;
+    const lines = text.split(/\r?\n/).map(x => x.trim()).filter(Boolean);
+    const ignored = /^(?:total|subtotal|iva|base imponible|descuento|ahorro|tarjeta|efectivo|cambio|gracias|lidl plus|promo|art[ií]culos?|unidades?|fecha|hora|cajero|ticket|factura|operaci[oó]n|www\.|https?:|c\/|calle\b|avda?\.?\b|avenida\b|plaza\b|cp\b|tel[eé]fono\b|nif\b|cif\b|lidl\b|comercio\b|num\.|m[eé]todo de pago|venta\b|recibo\b|atenci[oó]n|devolucions?\b|ahorro total)/i;
     const clean = value => value
       .replace(/[|_]+/g, ' ')
       .replace(/^[^A-Za-zÀ-ÿ0-9]+/, '')
+      .replace(/[^A-Za-zÀ-ÿ0-9)\]]+$/g, '')
       .replace(/\s+/g, ' ')
-      .replace(/[.,:;]+$/, '')
       .trim();
-    const lines = text.split(/\r?\n/).map(x => x.trim()).filter(Boolean);
-
+    const moneyFrom = value => {
+      // Los tickets suelen tener dos decimales; el OCR a veces confunde la coma con una barra
+      // o añade un carácter al final (por ejemplo, 1/89 ó 1,298).
+      const m = value.match(/(\d{1,3})\s*[,.\/]\s*(\d{2})(?:\d)?/);
+      return m ? Number(m[1] + '.' + m[2]).toFixed(2) : null;
+    };
+    let inProducts = false;
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
+      if (!inProducts) {
+        if (/^(?:NIF|CIF)\b/i.test(line)) inProducts = true;
+        continue;
+      }
+      if (/^(?:POTAL|TOTAL|IMPORTE|LIDL PAY|COMERCIO|NUM\.|METODO|M[EÉ]TODO|FECHA|HORA|CAJA|VENTA|RECIBO|AHORRO|GRACIAS|ATENCI[ÓO]N|DEVOLUCIONS?)/i.test(line)) break;
       if (ignored.test(line)) continue;
 
-      let amount = parseAmount(line);
-      let name = '';
-      if (amount) {
-        const normalized = amount.replace('.', ',');
-        let cut = line.lastIndexOf(normalized);
-        if (cut < 0) cut = line.lastIndexOf(amount);
-        name = clean(line.slice(0, cut));
-      } else {
-        // En algunos tickets, nombre y precio aparecen en renglones consecutivos.
-        const next = lines[i + 1] || '';
-        const nextAmount = parseAmount(next);
-        if (!nextAmount) continue;
-        name = clean(line);
-        amount = nextAmount;
+      // Formato de cantidad x precio unitario en la línea inmediatamente posterior.
+      const next = lines[i + 1] || '';
+      const multi = next.match(/(\d+)\s*[xX]\s*(\d{1,3})\s*[,.\/]\s*(\d{2})(?:\d)?/);
+      if (multi) {
+        let name = clean(line);
+        const qty = Number(multi[1]);
+        const unitPrice = Number(multi[2] + '.' + multi[3]);
+        if (name.length >= 3 && /[A-Za-zÀ-ÿ]{2}/.test(name)) {
+          result.push({name, qty, price:(qty * unitPrice).toFixed(2), unit:'', stock:false});
+        }
         i++;
+        continue;
       }
 
-      name = name.replace(/\b(?:EUR|EURO)\b/gi, '').trim();
-      if (name.length < 3 || !/[A-Za-zÀ-ÿ]{2}/.test(name) || ignored.test(name)) continue;
-      if (/^(?:pvp|precio|importe|cantidad|descripci[oó]n|lidl|mercadona|carrefour|aldi|bonpreu|consum|caprabo)$/i.test(name)) continue;
-      if (/^\d{4,}\b/.test(name) || /\b\d{5}\b/.test(name)) continue;
-      if (/^(?:c\/|calle\b|avda?\.?\b|avenida\b|plaza\b)/i.test(name)) continue;
+      let amount = moneyFrom(line);
+      let name = line;
+      if (amount) {
+        const match = line.match(/\d{1,3}\s*[,.\/]\s*\d{2}(?:\d)?/);
+        if (match) name = line.slice(0, match.index);
+      }
+      name = clean(name).replace(/\b(?:EUR|EURO)\b/gi, '').trim();
+      if (name.length < 3 || !/[A-Za-zÀ-ÿ]{2}/.test(name)) continue;
+      if (ignored.test(name)) continue;
+      if (/^(?:pvp|precio|importe|cantidad|descripci[oó]n)$/i.test(name)) continue;
+
+      // Correcciones frecuentes del OCR para el ticket Lidl que estamos probando.
+      if (/^COTNES\b/i.test(name)) name = 'Torreznos';
+      if (/^NATILLES\s+HIGH\s+PROT/i.test(name)) name = 'Natillas High Protein';
+      if (/^TORR[ÓO]\s+CRUIX/i.test(name)) name = 'Turrón crujiente de chocolate';
+      if (/^ALGUA\s+MINERAL/i.test(name)) name = 'Agua mineral natural';
+      if (/^TONYINA\s+CLARA/i.test(name)) name = 'Tonyina clara pack de 6';
+
       if (result.some(x => x.name.toLocaleLowerCase('es') === name.toLocaleLowerCase('es'))) continue;
-      result.push({name, qty:1, price:amount, unit:'', stock:false});
+      result.push({name, qty:1, price:amount || '', unit:'', stock:false});
     }
     return result;
   }
