@@ -1,13 +1,12 @@
-// Lector de tickets: OCR local, revisión manual y guardado compatible con la base existente.
+// Despensa Viva · lector semiautomático de tickets v2
+// Reconstruye filas con la geometría del OCR; nunca añade productos sin confirmación.
 (function () {
   'use strict';
   const $ = id => document.getElementById(id);
   let rows = [];
+  let lastUnmatched = [];
 
-  function message(value) {
-    const el = $('receiptMsg');
-    if (el) el.textContent = value;
-  }
+  function message(value) { const el = $('receiptMsg'); if (el) el.textContent = value; }
   function safe(value) {
     return String(value == null ? '' : value).replace(/[&<>"']/g, c =>
       ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -17,10 +16,12 @@
     if (!host) return;
     host.innerHTML = rows.map((r, i) =>
       '<article class="receipt-line">' +
-      '<div class="two"><div><label>Producto</label><input data-i="' + i + '" data-k="name" value="' + safe(r.name) + '"></div>' +
-      '<div><label>Cantidad</label><input data-i="' + i + '" data-k="qty" type="number" min="0.001" step="any" value="' + safe(r.qty) + '"></div></div>' +
+      '<div class="row"><strong class="grow">Línea ' + (i + 1) + '</strong>' +
+      (r.confidence != null ? '<small class="' + (r.confidence < 65 ? 'warn' : 'muted') + '">Lectura OCR: ' + Math.round(r.confidence) + '%</small>' : '') + '</div>' +
+      '<label>Producto</label><input data-i="' + i + '" data-k="name" value="' + safe(r.name) + '" autocomplete="off">' +
       '<div class="two"><div><label>Precio línea (€)</label><input data-i="' + i + '" data-k="price" type="number" min="0" step="0.01" value="' + safe(r.price) + '"></div>' +
-      '<div><label>Unidad / formato (opcional)</label><input data-i="' + i + '" data-k="unit" value="' + safe(r.unit || '') + '"></div></div>' +
+      '<div><label>Cantidad</label><input data-i="' + i + '" data-k="qty" type="number" min="0.001" step="any" value="' + safe(r.qty) + '"></div></div>' +
+      '<label>Unidad / formato (opcional)</label><input data-i="' + i + '" data-k="unit" value="' + safe(r.unit || '') + '" placeholder="unidades, pack de 6…">' +
       '<label><input type="checkbox" data-i="' + i + '" data-k="stock" ' + (r.stock ? 'checked' : '') + ' style="width:auto;min-height:auto"> Añadir al inventario al guardar</label>' +
       '<button type="button" class="alt" data-remove="' + i + '">Eliminar línea</button></article>'
     ).join('');
@@ -30,86 +31,128 @@
       rows[i][key] = key === 'stock' ? el.checked : el.value;
     }));
     host.querySelectorAll('[data-remove]').forEach(el => el.addEventListener('click', () => {
-      rows.splice(Number(el.dataset.remove), 1);
-      drawRows();
+      rows.splice(Number(el.dataset.remove), 1); drawRows();
     }));
   }
 
-  function parseAmount(line) {
-    const matches = [...line.matchAll(/(?:^|[\s€])(\d{1,4}[,.]\d{2})(?=\s*€?\s*$)/g)];
-    if (!matches.length) return null;
-    return matches[matches.length - 1][1].replace(',', '.');
+  function normalizeLine(s) {
+    return String(s || '').replace(/[|_]+/g, ' ').replace(/\s+/g, ' ').trim();
   }
-  function parseLines(text) {
-    const result = [];
-    const lines = text.split(/\r?\n/).map(x => x.trim()).filter(Boolean);
-    const ignored = /^(?:total|subtotal|iva|base imponible|descuento|ahorro|tarjeta|efectivo|cambio|gracias|lidl plus|promo|art[ií]culos?|unidades?|fecha|hora|cajero|ticket|factura|operaci[oó]n|www\.|https?:|c\/|calle\b|avda?\.?\b|avenida\b|plaza\b|cp\b|tel[eé]fono\b|nif\b|cif\b|lidl\b|comercio\b|num\.|m[eé]todo de pago|venta\b|recibo\b|atenci[oó]n|devolucions?\b|ahorro total)/i;
-    const clean = value => value
-      .replace(/[|_]+/g, ' ')
+  function isNoise(s) {
+    const t = normalizeLine(s).toLocaleLowerCase('es');
+    if (!t || /^[\d\s.,:/€-]+$/.test(t)) return true;
+    return /^(?:total|subtotal|iva|base imponible|descuento|ahorro|tarjeta|efectivo|cambio|gracias|lidl\s*plus|promo|art[ií]culos?|unidades?|fecha|hora|cajero|ticket|factura|operaci[oó]n|www\.|https?:|calle\b|avda?\.?\b|avenida\b|plaza\b|c[oó]digo|tel[eé]fono\b|nif\b|cif\b|comercio\b|num\.?\s|m[eé]todo de pago|venta\b|recibo\b|atenci[oó]n|devoluci[oó]n|ahorro total|con\s+lidl|lidl\s*pay)\b/i.test(t) ||
+      /\b(?:total\s+a\s+pagar|importe\s+total|lidl\s*plus|promo\s+lidl|recibo\s+para|ahorro\s+total|m[eé]todo\s+de\s+pago)\b/i.test(t);
+  }
+  function moneyAtEnd(s) {
+    // Solo acepta un importe al final de la fila; evita confundir códigos y cantidades con precios.
+    const m = String(s).match(/(?:^|\s)(\d{1,4})\s*[,.\/，]\s*(\d{2})(?:\s*€)?\s*$/);
+    if (!m) return null;
+    return { value: Number(m[1] + '.' + m[2]).toFixed(2), index: m.index + m[0].search(/\d/) };
+  }
+  function quantityFrom(s) {
+    const m = String(s).match(/(?:^|\s)(\d+(?:[,.]\d+)?)\s*[xX×]\s*\d{1,3}[,.\/，]\s*\d{2}/);
+    return m ? Number(m[1].replace(',', '.')) : 1;
+  }
+  function tidyName(s) {
+    return normalizeLine(s)
       .replace(/^[^A-Za-zÀ-ÿ0-9]+/, '')
-      .replace(/[^A-Za-zÀ-ÿ0-9)\]]+$/g, '')
-      .replace(/\s+/g, ' ')
+      .replace(/\s+(?:PVP|PRECIO)$/i, '')
+      .replace(/[\s:;,.€-]+$/g, '')
+      .replace(/\b(?:EUR|EURO)\b/gi, '')
       .trim();
-    const moneyFrom = value => {
-      // Los tickets suelen tener dos decimales; el OCR a veces confunde la coma con una barra
-      // o añade un carácter al final (por ejemplo, 1/89 ó 1,298).
-      const m = value.match(/(\d{1,3})\s*[,.\/]\s*(\d{2})(?:\d)?/);
-      return m ? Number(m[1] + '.' + m[2]).toFixed(2) : null;
-    };
-    let inProducts = false;
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i];
-      if (!inProducts) {
-        if (/^(?:NIF|CIF)\b/i.test(line)) inProducts = true;
-        continue;
-      }
-      // El OCR puede añadir símbolos o letras antes de los rótulos del pie del ticket.
-      // Buscar los marcadores en cualquier posición evita convertir pagos y textos legales en productos.
-      if (/\b(?:POTAL|TOTAL|IMPORTE|LIDL\s*PAY|COMERCIO|NUM\s*\.|METODO|M[EÉ]TODO|FECHA|HORA|CAJA|VENTA|RECIBO\s+PARA|AHORRO\s+TOTAL|GRACIAS|ATENCI[ÓO]N|DEVOLUCIONS?)\b/i.test(line)) break;
-      // "Con Lidl Plus" suele aparecer como línea de descuento, no como producto.
-      if (/\b(?:LIDL\s*PLUS|PROMO\s+LIDL|CON\s+LIDL)\b/i.test(line)) continue;
-      if (ignored.test(line)) continue;
-
-      // Formato de cantidad x precio unitario en la línea inmediatamente posterior.
-      const next = lines[i + 1] || '';
-      const multi = next.match(/(\d+)\s*[xX]\s*(\d{1,3})\s*[,.\/]\s*(\d{2})(?:\d)?/);
-      if (multi) {
-        let name = clean(line);
-        const qty = Number(multi[1]);
-        const unitPrice = Number(multi[2] + '.' + multi[3]);
-        if (name.length >= 3 && /[A-Za-zÀ-ÿ]{2}/.test(name)) {
-          result.push({name, qty, price:(qty * unitPrice).toFixed(2), unit:'', stock:false});
-        }
-        i++;
-        continue;
-      }
-
-      let amount = moneyFrom(line);
-      let name = line;
-      if (amount) {
-        const match = line.match(/\d{1,3}\s*[,.\/]\s*\d{2}(?:\d)?/);
-        if (match) name = line.slice(0, match.index);
-      }
-      name = clean(name).replace(/\b(?:EUR|EURO)\b/gi, '').trim();
-      if (name.length < 3 || !/[A-Za-zÀ-ÿ]{2}/.test(name)) continue;
-      if (ignored.test(name)) continue;
-      if (/^(?:pvp|precio|importe|cantidad|descripci[oó]n)$/i.test(name)) continue;
-
-      // Correcciones frecuentes del OCR para el ticket Lidl que estamos probando.
-      if (/^COTNES\b/i.test(name)) name = 'Torreznos';
-      if (/^NATILLES\s+HIGH\s+PROT/i.test(name)) name = 'Natillas High Protein';
-      if (/^TORR[ÓO]\s+CRUIX/i.test(name)) name = 'Turrón crujiente de chocolate';
-      if (/^ALGUA\s+MINERAL/i.test(name)) name = 'Agua mineral natural';
-      if (/^TONYINA\s+CLARA/i.test(name)) name = 'Tonyina clara pack de 6';
-
-      if (result.some(x => x.name.toLocaleLowerCase('es') === name.toLocaleLowerCase('es'))) continue;
-      result.push({name, qty:1, price:amount || '', unit:'', stock:false});
-    }
-    return result;
   }
+  function buildOCRLines(data) {
+    // Tesseract entrega líneas y cajas. La caja permite ordenar y agrupar por filas físicas.
+    if (data && Array.isArray(data.lines) && data.lines.length) {
+      return data.lines.map(line => ({
+        text: normalizeLine(line.text),
+        confidence: Number.isFinite(line.confidence) ? line.confidence : null,
+        top: line.bbox && Number.isFinite(line.bbox.y0) ? line.bbox.y0 : 0,
+        left: line.bbox && Number.isFinite(line.bbox.x0) ? line.bbox.x0 : 0
+      })).filter(x => x.text);
+    }
+    if (data && Array.isArray(data.words) && data.words.length) {
+      const groups = new Map();
+      data.words.forEach(w => {
+        const key = [w.block_num, w.par_num, w.line_num].join('-');
+        if (!groups.has(key)) groups.set(key, {words:[], top:w.bbox ? w.bbox.y0 : 0, left:w.bbox ? w.bbox.x0 : 0});
+        groups.get(key).words.push(w);
+      });
+      return Array.from(groups.values()).map(g => ({
+        text: normalizeLine(g.words.sort((a,b) => (a.bbox?.x0 || 0) - (b.bbox?.x0 || 0)).map(w => w.text).join(' ')),
+        confidence: g.words.reduce((a,w) => a + (Number(w.confidence) || 0), 0) / g.words.length,
+        top:g.top, left:g.left
+      })).sort((a,b) => a.top-b.top || a.left-b.left);
+    }
+    return String(data && data.text || '').split(/\r?\n/).map(text => ({text:normalizeLine(text),confidence:null,top:0,left:0})).filter(x=>x.text);
+  }
+
+  function parseLines(data) {
+    const lines = buildOCRLines(data);
+    const found = [];
+    const unmatched = [];
+    let pending = null;
+
+    function add(name, price, qty, confidence) {
+      const clean = tidyName(name);
+      if (clean.length < 2 || !/[A-Za-zÀ-ÿ]{2}/.test(clean) || isNoise(clean)) return false;
+      found.push({name:clean, qty:qty || 1, price:price || '', unit:'', stock:false, confidence});
+      return true;
+    }
+    function flushPending() {
+      if (pending) unmatched.push(pending.text);
+      pending = null;
+    }
+
+    for (const item of lines) {
+      const line = item.text;
+      if (isNoise(line)) { 
+        if (/\b(?:total|subtotal|importe|lidl\s*plus|descuento|ahorro|recibo|gracias|devoluci[oó]n)\b/i.test(line)) flushPending();
+        continue;
+      }
+
+      const amount = moneyAtEnd(line);
+      if (amount) {
+        const before = tidyName(line.slice(0, amount.index));
+        if (before && !isNoise(before)) {
+          // Una fila puede contener nombre y precio juntos.
+          let name = before;
+          if (pending && pending.text && pending.text.length > 2) {
+            name = pending.text + ' ' + before;
+            const confs = [pending.confidence, item.confidence].filter(Number.isFinite);
+            pending = null;
+            add(name, amount.value, quantityFrom(line), confs.length ? Math.min(...confs) : null);
+          } else {
+            add(name, amount.value, quantityFrom(line), item.confidence);
+          }
+        } else if (pending) {
+          // En muchos tickets Lidl el nombre y el precio se imprimen en dos renglones.
+          add(pending.text, amount.value, quantityFrom(line), pending.confidence == null ? item.confidence : Math.min(pending.confidence, item.confidence == null ? pending.confidence : item.confidence));
+          pending = null;
+        } else {
+          unmatched.push(line);
+        }
+        continue;
+      }
+
+      // Renglón sin precio: conservarlo como posible descripción para la siguiente fila de importe.
+      if (pending) {
+        // Si hay dos descripciones consecutivas, unirlas: algunos nombres ocupan más de una línea.
+        pending.text = tidyName(pending.text + ' ' + line);
+        if (pending.confidence != null && item.confidence != null) pending.confidence = Math.min(pending.confidence, item.confidence);
+      } else {
+        pending = {text:tidyName(line), confidence:item.confidence};
+      }
+    }
+    flushPending();
+    lastUnmatched = unmatched;
+    return found;
+  }
+
   async function loadOCR() {
     if (window.Tesseract) return window.Tesseract;
-    message('Conectando con el lector OCR…');
+    message('Cargando el motor OCR…');
     await new Promise((resolve, reject) => {
       const script = document.createElement('script');
       script.src = 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js';
@@ -120,145 +163,114 @@
     if (!window.Tesseract) throw new Error('El lector OCR no se ha iniciado correctamente.');
     return window.Tesseract;
   }
-
   async function improveImage(file) {
     if (!window.createImageBitmap) return file;
     let bitmap;
     try {
       bitmap = await createImageBitmap(file);
-      const maxSide = 2600;
+      const maxSide = 2800;
       const scale = Math.min(2.5, maxSide / Math.max(bitmap.width, bitmap.height));
       const canvas = document.createElement('canvas');
       canvas.width = Math.round(bitmap.width * scale);
       canvas.height = Math.round(bitmap.height * scale);
       const ctx = canvas.getContext('2d');
-      ctx.filter = 'grayscale(1) contrast(1.35) brightness(1.08)';
+      ctx.filter = 'grayscale(1) contrast(1.3) brightness(1.06)';
       ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
       return canvas;
-    } catch (_) {
-      return file;
-    } finally {
-      if (bitmap) bitmap.close();
+    } catch (_) { return file; }
+    finally { if (bitmap) bitmap.close(); }
+  }
+  function fillReceiptMetadata(text) {
+    const date = text.match(/\b(\d{2})[/. -](\d{2})[/. -](\d{4})\b/);
+    if (date && $('receiptDate') && !$('receiptDate').value) $('receiptDate').value = date[3] + '-' + date[2] + '-' + date[1];
+    const totals = [...text.matchAll(/(?:TOTAL\s+A\s+PAGAR|IMPORTE\s+TOTAL|TOTAL)[^\d]{0,24}(\d{1,4}[,.]\d{2})/gi)];
+    if (totals.length && $('receiptTotal')) $('receiptTotal').value = totals[totals.length - 1][1].replace(',', '.');
+    const discount = text.match(/(?:DESCUENTO|AHORRO|LIDL\s*PLUS)[^\d]{0,25}[- ]?(\d{1,3}[,.]\d{2})/i);
+    if (discount && $('receiptDiscount')) $('receiptDiscount').value = discount[1].replace(',', '.');
+    if ($('receiptStore') && !$('receiptStore').value) {
+      const head = text.slice(0, 500);
+      const store = head.match(/\b(LIDL|MERCADONA|CARREFOUR|ALDI|DIA|CONSUM|BONPREU|CAPRABO|EROSKI)\b/i);
+      if (store) $('receiptStore').value = store[1].toUpperCase();
     }
   }
 
   async function scan() {
     const button = $('scanReceipt');
-    const fileInput = $('receiptImage');
-    const file = fileInput && fileInput.files && fileInput.files[0];
-    if (!file) {
-      message('Primero haz la foto o selecciona una imagen del ticket.');
-      return;
-    }
+    const file = $('receiptImage') && $('receiptImage').files && $('receiptImage').files[0];
+    if (!file) { message('Primero haz la foto o selecciona una imagen del ticket.'); return; }
     if (button) button.disabled = true;
     try {
       message('Preparando la fotografía…');
       const T = await loadOCR();
       const image = await improveImage(file);
-      message('Leyendo el ticket. La primera vez puede tardar un poco…');
+      message('Leyendo el ticket y localizando sus filas…');
       const result = await T.recognize(image, 'spa', {
         logger: info => {
-          if (info && info.status === 'recognizing text') {
-            message('Reconociendo texto: ' + Math.round((info.progress || 0) * 100) + '%');
-          } else if (info && info.status === 'loading language traineddata') {
-            message('Descargando el idioma español…');
-          }
+          if (info && info.status === 'recognizing text') message('Reconociendo texto: ' + Math.round((info.progress || 0) * 100) + '%');
+          else if (info && info.status === 'loading language traineddata') message('Preparando el idioma español…');
         }
       });
-      const text = result && result.data ? (result.data.text || '') : '';
+      const data = result && result.data ? result.data : {};
+      const text = data.text || '';
       $('receiptRaw').textContent = text || '(No se ha podido extraer texto de la imagen.)';
-      if (!text.trim()) {
-        message('No se ha reconocido texto. Prueba otra foto, con el ticket plano, entero y bien iluminado.');
-        return;
-      }
-
-      const date = text.match(/\b(\d{2})[/. -](\d{2})[/. -](\d{4})\b/);
-      if (date && $('receiptDate') && !$('receiptDate').value) {
-        $('receiptDate').value = date[3] + '-' + date[2] + '-' + date[1];
-      }
-      const totals = [...text.matchAll(/(?:TOTAL\s+A\s+PAGAR|IMPORTE\s+TOTAL|TOTAL)[^\d]{0,20}(\d{1,4}[,.]\d{2})/gi)];
-      if (totals.length && $('receiptTotal')) $('receiptTotal').value = totals[totals.length - 1][1].replace(',', '.');
-      const discount = text.match(/(?:DESCUENTO|AHORRO|LIDL\s*PLUS)[^\d]{0,25}[- ]?(\d{1,3}[,.]\d{2})/i);
-      if (discount && $('receiptDiscount')) $('receiptDiscount').value = discount[1].replace(',', '.');
-
-      rows = parseLines(text);
+      if (!text.trim()) { message('No se ha reconocido texto. Prueba otra foto, con el ticket plano, entero y bien iluminado.'); return; }
+      fillReceiptMetadata(text);
+      rows = parseLines(data);
       drawRows();
+      const low = rows.filter(r => r.confidence != null && r.confidence < 65).length;
       message(rows.length
-        ? 'Lectura terminada: ' + rows.length + ' posibles productos. Comprueba nombres y precios antes de guardar.'
-        : 'He leído el ticket, pero no he separado los productos. Puedes añadirlos manualmente; el texto completo aparece abajo.');
+        ? 'He separado ' + rows.length + ' posibles líneas de producto. Revisa nombres y precios; ' + (low ? low + ' tienen lectura poco segura.' : ' ninguna se ha añadido todavía al inventario.') 
+        : 'He leído el ticket, pero no he podido separar productos con seguridad. No he inventado líneas: puedes añadirlas manualmente y consultar el texto reconocido.');
     } catch (error) {
       console.error('Error leyendo ticket:', error);
-      message((error && error.message) ? error.message : 'Ha ocurrido un error al leer el ticket. Inténtalo de nuevo.');
-    } finally {
-      if (button) button.disabled = false;
-    }
+      message(error && error.message ? error.message : 'Ha ocurrido un error al leer el ticket. Inténtalo de nuevo.');
+    } finally { if (button) button.disabled = false; }
   }
+  function addLine() { rows.push({name:'',qty:1,price:'',unit:'',stock:false,confidence:null}); drawRows(); }
 
-  function addLine() {
-    rows.push({name:'', qty:1, price:'', unit:'', stock:false});
-    drawRows();
-  }
   function saveReceipt() {
-    const store = $('receiptStore').value.trim();
-    const date = $('receiptDate').value;
-    const total = Number($('receiptTotal').value);
-    const discount = Number($('receiptDiscount').value || 0);
-    if (!date || !Number.isFinite(total) || total < 0) {
-      message('Indica una fecha y un total válido antes de guardar.');
-      return;
-    }
+    const store = $('receiptStore').value.trim(), date = $('receiptDate').value;
+    const total = Number($('receiptTotal').value), discount = Number($('receiptDiscount').value || 0);
+    if (!date || !Number.isFinite(total) || total < 0) { message('Indica una fecha y un total válido antes de guardar.'); return; }
     const named = rows.filter(r => String(r.name || '').trim() && Number(r.qty) > 0);
     const missingPrice = named.filter(r => String(r.price == null ? '' : r.price).trim() === '' || !Number.isFinite(Number(r.price)) || Number(r.price) < 0);
-    if (missingPrice.length) {
-      message('Hay ' + missingPrice.length + ' artículo(s) sin precio reconocido. Complétalo(s) antes de guardar para no registrar importes incorrectos.');
-      return;
-    }
-    const valid = named;
-    if (!valid.length) {
-      message('Añade al menos una línea con producto y precio.');
-      return;
-    }
+    if (missingPrice.length) { message('Hay ' + missingPrice.length + ' línea(s) sin precio válido. Complétalas o elimínalas antes de guardar.'); return; }
+    if (!named.length) { message('Añade al menos una línea con producto y precio.'); return; }
     db.receipts = db.receipts || [];
-    db.receipts.push({
-      id: uid(), store, date, total, discount,
-      lines: valid.map(r => ({...r, name:String(r.name).trim(), qty:Number(r.qty), price:Number(r.price), stock:!!r.stock}))
-    });
+    db.receipts.push({id:uid(),store,date,total,discount,lines:named.map(r=>({...r,name:String(r.name).trim(),qty:Number(r.qty),price:Number(r.price),stock:!!r.stock}))});
     for (const line of db.receipts[db.receipts.length - 1].lines) {
       if (!line.stock) continue;
       const name = line.name;
       let product = db.products.find(p => norm(p.name) === norm(name));
       if (!product) {
-        product = {id:uid(), name, cat:'Alimentación', loc:'Despensa', unit:line.unit || 'unidades', min:0, target:0};
+        product = {id:uid(),name,cat:'Alimentación',loc:'Despensa',unit:line.unit || 'unidades',min:0,target:0};
         db.products.push(product);
       }
       const qty = Number(line.qty);
-      db.lots.push({id:uid(), pid:product.id, qty, initial:qty, date, expiry:'', etype:'Consumo preferente', cost:Number(line.price), origin:'Compra'});
-      db.moves.push({id:uid(), pid:product.id, date, qty, reason:'Entrada: Compra'});
+      db.lots.push({id:uid(),pid:product.id,qty,initial:qty,date,expiry:'',etype:'Consumo preferente',cost:Number(line.price),origin:'Compra'});
+      db.moves.push({id:uid(),pid:product.id,date,qty,reason:'Entrada: Compra'});
       if (db.shopDone) delete db.shopDone[product.id];
       if (db.snooze) delete db.snooze[product.id];
     }
     if (save()) {
-      message('Ticket guardado en el historial de gastos.');
-      rows = [];
-      drawRows();
-      $('receiptImage').value = '';
-      $('receiptRaw').textContent = '';
+      message('Ticket guardado en el historial. Solo se han añadido al inventario las líneas que has marcado.');
+      rows=[]; drawRows(); $('receiptImage').value=''; $('receiptRaw').textContent='';
+      $('receiptStore').value=''; $('receiptDate').value=''; $('receiptTotal').value=''; $('receiptDiscount').value='0';
       renderReceipts();
     }
   }
   function renderReceipts() {
     const host = $('receiptHistory');
     if (!host || typeof db === 'undefined') return;
-    const list = (db.receipts || []).slice().sort((a,b) => b.date.localeCompare(a.date));
+    const list = (db.receipts || []).slice().sort((a,b)=>b.date.localeCompare(a.date));
     host.innerHTML = list.map(x =>
       '<article><strong>' + safe(x.store || 'Tienda sin indicar') + '</strong><div>' +
       safe(x.date) + ' · ' + Number(x.total).toFixed(2) + ' €' +
       (x.discount ? ' · Descuento ' + Number(x.discount).toFixed(2) + ' €' : '') +
-      '</div><small>' + x.lines.length + ' líneas: ' + x.lines.map(l => safe(l.name)).join(', ') +
+      '</div><small>' + x.lines.length + ' líneas: ' + x.lines.map(l=>safe(l.name)).join(', ') +
       '</small></article>'
     ).join('') || '<p>Aún no hay tickets guardados.</p>';
   }
-
   window.addEventListener('load', function () {
     if (!$('scanReceipt')) return;
     $('scanReceipt').addEventListener('click', scan);
@@ -267,10 +279,7 @@
     renderReceipts();
     if (typeof window.render === 'function') {
       const originalRender = window.render;
-      window.render = function () {
-        originalRender.apply(this, arguments);
-        renderReceipts();
-      };
+      window.render = function () { originalRender.apply(this, arguments); renderReceipts(); };
     }
   });
 })();
