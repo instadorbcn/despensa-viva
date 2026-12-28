@@ -7,6 +7,14 @@
   let lastUnmatched = [];
 
   function message(value) { const el = $('receiptMsg'); if (el) el.textContent = value; }
+  function productKey(value) { return String(value || '').trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' '); }
+  function suggestedProduct(row) {
+    db.receiptAliases = db.receiptAliases || {};
+    const aliasId = db.receiptAliases[productKey(row.name)];
+    if (aliasId && db.products.some(p => p.id === aliasId)) return aliasId;
+    const exact = db.products.find(p => productKey(p.name) === productKey(row.name));
+    return exact ? exact.id : '';
+  }
   function safe(value) {
     return String(value == null ? '' : value).replace(/[&<>"']/g, c =>
       ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -18,7 +26,10 @@
       '<article class="receipt-line">' +
       '<div class="row"><strong class="grow">Línea ' + (i + 1) + '</strong>' +
       (r.confidence != null ? '<small class="' + (r.confidence < 65 ? 'warn' : 'muted') + '">Lectura OCR: ' + Math.round(r.confidence) + '%</small>' : '') + '</div>' +
-      '<label>Producto</label><input data-i="' + i + '" data-k="name" value="' + safe(r.name) + '" autocomplete="off">' +
+      '<label>Producto detectado en el ticket</label><input data-i="' + i + '" data-k="name" value="' + safe(r.name) + '" autocomplete="off">' +
+      '<label>Vincular con un producto de tu inventario</label><select data-i="' + i + '" data-k="productId"><option value="">Crear producto nuevo (sin vincular)</option>' +
+      (db.products || []).slice().sort((a,b)=>String(a.name).localeCompare(String(b.name),'es',{sensitivity:'base'})).map(p=>'<option value="'+safe(p.id)+'"'+(r.productId===p.id?' selected':'')+'>'+safe(p.name)+' · '+safe(p.loc || '')+'</option>').join('') + '</select>' +
+      '<small>Si eliges uno existente, la compra se añadirá a ese artículo y no creará un duplicado. La equivalencia se recordará para próximos tickets.</small>' +
       '<div class="two"><div><label>Precio línea (€)</label><input data-i="' + i + '" data-k="price" type="number" min="0" step="0.01" value="' + safe(r.price) + '"></div>' +
       '<div><label>Cantidad</label><input data-i="' + i + '" data-k="qty" type="number" min="0.001" step="any" value="' + safe(r.qty) + '"></div></div>' +
       '<label>Tipo de producto</label><select data-i="' + i + '" data-k="category">' +
@@ -34,6 +45,7 @@
       const i = Number(el.dataset.i), key = el.dataset.k;
       if (!rows[i]) return;
       rows[i][key] = key === 'stock' ? el.checked : el.value;
+      if (key === 'productId' && el.value) { const p = db.products.find(x => x.id === el.value); if (p) rows[i].category = p.cat || rows[i].category; }
       if (key === 'category') {
         if (el.value !== 'Alimentación') { rows[i].expiry = ''; rows[i].etype = 'Caducidad'; }
         drawRows();
@@ -97,6 +109,7 @@
       const clean=tidyName(name);
       if(clean.length<3||!/[A-Za-zÀ-ÿ]{2}/.test(clean)||isNoise(clean)) return null;
       const row={name:clean,qty:qty||1,price:price||'',unit:'',category:'Alimentación',expiry:'',etype:'Caducidad',stock:false,confidence};
+      row.productId = suggestedProduct(row);
       found.push(row); return row;
     }
     let previous=null;
@@ -204,7 +217,7 @@
       message(error && error.message ? error.message : 'Ha ocurrido un error al leer el ticket. Inténtalo de nuevo.');
     } finally { if (button) button.disabled = false; }
   }
-  function addLine() { rows.push({name:'',qty:1,price:'',unit:'',category:'Alimentación',expiry:'',etype:'Caducidad',stock:false,confidence:null}); drawRows(); }
+  function addLine() { rows.push({name:'',productId:'',qty:1,price:'',unit:'',category:'Alimentación',expiry:'',etype:'Caducidad',stock:false,confidence:null}); drawRows(); }
 
   function saveReceipt() {
     const store = $('receiptStore').value.trim(), date = $('receiptDate').value;
@@ -217,16 +230,18 @@
     if (missingExpiry.length) { message('Indica la fecha de caducidad o consumo preferente de los alimentos que vas a añadir al inventario.'); return; }
     if (!named.length) { message('Añade al menos una línea con producto y precio.'); return; }
     db.receipts = db.receipts || [];
+    db.receiptAliases = db.receiptAliases || {};
     db.receipts.push({id:uid(),store,date,total,discount,lines:named.map(r=>({...r,name:String(r.name).trim(),qty:Number(r.qty),price:Number(r.price),stock:!!r.stock}))});
     for (const line of db.receipts[db.receipts.length - 1].lines) {
+      const selected = db.products.find(p => p.id === line.productId);
+      if (selected) db.receiptAliases[productKey(line.name)] = selected.id;
       if (!line.stock) continue;
       const name = line.name;
-      let product = db.products.find(p => norm(p.name) === norm(name));
+      let product = selected || db.products.find(p => productKey(p.name) === productKey(name));
       if (!product) {
         product = {id:uid(),name,cat:line.category || 'Alimentación',loc:(line.category || 'Alimentación') === 'Limpieza' ? 'Limpieza' : (line.category || 'Alimentación') === 'Higiene' ? 'Baño' : 'Despensa',unit:line.unit || 'unidades',min:0,target:0};
         db.products.push(product);
       }
-      if (line.category) product.cat = line.category;
       const qty = Number(line.qty);
       db.lots.push({id:uid(),pid:product.id,qty,initial:qty,date,expiry:line.expiry || '',etype:line.etype || 'Caducidad',cost:Number(line.price),origin:'Compra'});
       db.moves.push({id:uid(),pid:product.id,date,qty,reason:'Entrada: Compra'});
