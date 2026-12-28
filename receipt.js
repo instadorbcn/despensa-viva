@@ -6,7 +6,13 @@
   let rows = [];
   let lastUnmatched = [];
 
-  function message(value) { const el = $('receiptMsg'); if (el) el.textContent = value; }
+  function message(value) { const el = $('receiptMsg'); if (el) { el.textContent = value; el.setAttribute('aria-live','assertive'); } }
+  function saveError(value, field) {
+    message(value);
+    // En iPhone el aviso emergente garantiza que el motivo no quede fuera de pantalla.
+    if (typeof window.alert === 'function') window.alert(value);
+    if (field) { try { field.focus(); } catch (_) {} }
+  }
   function productKey(value) { return String(value || '').trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' '); }
   function suggestedProduct(row) {
     db.receiptAliases = db.receiptAliases || {};
@@ -236,8 +242,7 @@
       const store=storeEl.value.trim(), date=dateEl.value;
       const total=Number(totalEl.value), discount=Number(discountEl.value || 0);
       if (!date || totalEl.value.trim()==='' || !Number.isFinite(total) || total<=0) {
-        message('No se ha guardado: indica una fecha y un total válido mayor que cero.');
-        totalEl.focus(); return;
+        saveError('No se ha guardado: indica una fecha y un total válido mayor que cero.', totalEl); return;
       }
       // Asegurar que todas las ediciones visibles llegan al modelo, incluso en Safari.
       const host=$('receiptRows');
@@ -249,16 +254,16 @@
       const missingPrice=named.map((r,index)=>({r,index})).filter(x=>!Number.isFinite(parseReceiptNumber(x.r.price))||parseReceiptNumber(x.r.price)<0);
       if(missingPrice.length) {
         const bad=missingPrice[0];
-        message('No se ha guardado. Revisa el precio de la línea '+(bad.index+1)+': '+String(bad.r.name).trim()+'. Acepto coma o punto, por ejemplo 3,50 o 3.50.');
         const field=host&&host.querySelector('[data-i="'+bad.index+'"][data-k="price"]');
-        if(field){field.focus();if(field.select)field.select();} return;
+        saveError('No se ha guardado. Revisa el precio de la línea '+(bad.index+1)+': '+String(bad.r.name).trim()+'. Acepto coma o punto, por ejemplo 3,50 o 3.50.', field); return;
       }
-      const missingExpiry=named.filter(x=>x.stock && (x.category||'Alimentación')==='Alimentación' && !x.expiry);
+      const missingExpiry=named.map((r)=>({r,index:rows.indexOf(r)})).filter(x=>x.r.stock && (x.r.category||'Alimentación')==='Alimentación' && !x.r.expiry);
       if(missingExpiry.length) {
-        message('No se ha guardado: indica la fecha de caducidad/consumo preferente de los alimentos que añadirás al inventario.');
-        const first=host && host.querySelector('[data-k="expiry"]'); if(first) first.focus(); return;
+        const bad=missingExpiry[0];
+        const field=host&&host.querySelector('[data-i="'+bad.index+'"][data-k="expiry"]');
+        saveError('No se ha guardado. Falta la fecha de caducidad/consumo preferente de la línea '+(bad.index+1)+': '+String(bad.r.name).trim()+'. Añádela o desmarca «Añadir al inventario» si solo quieres guardar el gasto.', field); return;
       }
-      if(!named.length) { message('No se ha guardado: añade al menos una línea con producto y precio.'); return; }
+      if(!named.length) { saveError('No se ha guardado: añade al menos una línea con producto y precio.'); return; }
       db.receipts=db.receipts||[]; db.receiptAliases=db.receiptAliases||{};
       db.lots=db.lots||[]; db.moves=db.moves||[]; db.products=db.products||[];
       const receipt={id:uid(),store,date,total,discount,lines:named.map(x=>({...x,name:String(x.name).trim(),qty:Number(x.qty),price:parseReceiptNumber(x.price),stock:!!x.stock}))};
@@ -281,16 +286,16 @@
         if(db.shopDone) delete db.shopDone[product.id];
         if(db.snooze) delete db.snooze[product.id];
       }
-      if(!save()) { message('No se pudo guardar en el dispositivo. Tus datos siguen en pantalla; exporta una copia antes de cerrar.'); return; }
-      message('¡Ticket guardado! Ya aparece en el historial. Solo se han añadido al inventario las líneas marcadas.');
+      if(!save()) { saveError('No se pudo guardar en el dispositivo. Tus datos siguen en pantalla; no cierres la aplicación. Comprueba que hay espacio disponible y vuelve a intentarlo.'); return; }
       rows=[]; drawRows();
       if($('receiptImage')) $('receiptImage').value='';
       if($('receiptRaw')) $('receiptRaw').textContent='';
       storeEl.value=''; dateEl.value=''; totalEl.value=''; discountEl.value='0';
       renderReceipts();
+      message('¡Todo guardado correctamente! El ticket está en el historial y las líneas marcadas se han añadido al inventario. Formulario reiniciado para el próximo ticket.');
     } catch(error) {
       console.error('Error guardando ticket:',error);
-      message('No se ha podido guardar el ticket: '+(error && error.message ? error.message : 'error inesperado')+'. No cierres la aplicación; revisa los datos e inténtalo otra vez.');
+      saveError('ERROR al guardar el ticket: '+(error && error.message ? error.message : String(error || 'error inesperado'))+'. Tus datos siguen en pantalla; no cierres la aplicación.');
     } finally {
       if(button) button.disabled=false;
     }
