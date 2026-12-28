@@ -14,12 +14,53 @@
   function safe(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
   function parseLines(text){
     const out=[];
-    text.split(/\n+/).map(x=>x.trim()).filter(Boolean).forEach(line=>{
-      if(/^(total|subtotal|iva|base imponible|descuento|ahorro|tarjeta|efectivo|cambio|gracias|lidl plus)/i.test(line))return;
-      const m=line.match(/^(.*?)(?:\s{2,}|\s+)(\d+[,.]\d{2})\s*€?$/);
-      if(m && m[1].length>1)out.push({name:m[1].replace(/\s+/g,' ').trim(),qty:1,price:m[2].replace(',','.'),unit:'',stock:false});
-    });
+    const ignored=/^(total|subtotal|iva|base imponible|descuento|ahorro|tarjeta|efectivo|cambio|gracias|lidl plus|art[ií]culos?|unidades?)(\\b|\\s)/i;
+    const cleanName=s=>s.replace(/^[^\\p{L}\\p{N}]+/u,'').replace(/[|_]+/g,' ').replace(/\\s+/g,' ').trim();
+    const amount=s=>{
+      const m=s.match(/(?:^|\\s)(\\d{1,3}[,.]\\d{2})\\s*€?\\s*$/);
+      return m?m[1].replace(',','.'):null;
+    };
+    const lines=text.split(/\\n+/).map(s=>s.replace(/[\\t\\r]/g,' ').trim()).filter(Boolean);
+    for(let i=0;i<lines.length;i++){
+      const line=lines[i];
+      if(ignored.test(line))continue;
+      let name='',price=amount(line);
+      if(price){
+        name=cleanName(line.slice(0,line.lastIndexOf(price.replace('.',','))>=0?line.lastIndexOf(price.replace('.',',')):line.lastIndexOf(price)));
+      }else{
+        // Algunos tickets imprimen el nombre y el precio en renglones separados.
+        name=cleanName(line);
+        const next=lines[i+1]||'';
+        const nextPrice=amount(next);
+        if(nextPrice && !/[\\p{L}]{3,}/u.test(next.replace(/[€0-9.,\\s]/g,''))){price=nextPrice;i++;}
+      }
+      if(name.length<3 || !/[\\p{L}]{2}/u.test(name))continue;
+      if(/^(www\\.|https?:|cif|nif|tel[eé]fono)/i.test(name))continue;
+      // Evita duplicados consecutivos generados por OCR.
+      if(out.some(x=>x.name.toLocaleLowerCase('es')===name.toLocaleLowerCase('es')))continue;
+      out.push({name,qty:1,price:price||'',unit:'',stock:false});
+    }
     return out;
+  }
+  async function prepareReceiptImage(file){
+    // Ampliar y aumentar contraste ayuda con letras pequeñas y precios de tickets térmicos.
+    if(!window.createImageBitmap || !document.createElement('canvas').getContext)return file;
+    try{
+      const bitmap=await createImageBitmap(file);
+      const scale=Math.min(3,Math.max(2,1800/Math.max(bitmap.width,bitmap.height)));
+      const canvas=document.createElement('canvas');
+      canvas.width=Math.round(bitmap.width*scale);canvas.height=Math.round(bitmap.height*scale);
+      const ctx=canvas.getContext('2d',{willReadFrequently:true});
+      ctx.drawImage(bitmap,0,0,canvas.width,canvas.height);
+      const img=ctx.getImageData(0,0,canvas.width,canvas.height),d=img.data;
+      for(let i=0;i<d.length;i+=4){
+        const y=0.299*d[i]+0.587*d[i+1]+0.114*d[i+2];
+        const v=y<175?Math.max(0,y-18):Math.min(255,y+12);
+        d[i]=d[i+1]=d[i+2]=v;
+      }
+      ctx.putImageData(img,0,0);bitmap.close();
+      return canvas;
+    }catch(e){return file;}
   }
   async function loadOCR(){
     if(window.Tesseract)return window.Tesseract;
@@ -33,7 +74,7 @@
     try{
       const T=await loadOCR();
       receiptMessage('Leyendo el ticket… Puede tardar un poco la primera vez.');
-      const result=await T.recognize(file,'spa',{logger:m=>{if(m.status==='recognizing text')receiptMessage('Reconociendo texto: '+Math.round((m.progress||0)*100)+'%')}});
+      const prepared=await prepareReceiptImage(file);\n      const result=await T.recognize(prepared,'spa',{logger:m=>{if(m.status==='recognizing text')receiptMessage('Reconociendo texto: '+Math.round((m.progress||0)*100)+'%')}});
       const text=result.data.text||'';
       const lines=text.split(/\n+/);
       const date=(text.match(/\b(\d{2})[/. -](\d{2})[/. -](\d{4})\b/)||[]);
