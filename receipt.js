@@ -50,7 +50,7 @@
   function isNoise(s) {
     const t = normalizeLine(s).toLocaleLowerCase('es');
     if (!t || /^[\d\s.,:/€-]+$/.test(t)) return true;
-    return /^(?:total|tota|subtotal|iva|base imponible|descuento|ahorro|tarjeta|efectivo|cambio|gracias|lidl\\s*plus|promo|art[ií]culos?|unidades?|fecha|hora|cajero|ticket|factura|operaci[oó]n|www\.|https?:|calle\b|avda?\.?\b|avenida\b|plaza\b|c[oó]digo|tel[eé]fono\b|nif\b|cif\b|comercio\b|num\.?\s|m[eé]todo de pago|venta\b|recibo\b|atenci[oó]n|devoluci[oó]n|ahorro total|con\s+lidl|lidl\s*pay)\b/i.test(t) ||
+    return /^(?:total|tota|subtotal|iva|base imponible|descuento|ahorro|tarjeta|efectivo|cambio|gracias|lidl\s*plus|promo|art[ií]culos?|unidades?|fecha|hora|cajero|ticket|factura|operaci[oó]n|www\.|https?:|calle\b|avda?\.?\b|avenida\b|plaza\b|c[oó]digo|tel[eé]fono\b|nif\b|cif\b|comercio\b|num\.?\s|m[eé]todo de pago|venta\b|recibo\b|atenci[oó]n|devoluci[oó]n|ahorro total|con\s+lidl|lidl\s*pay)\b/i.test(t) ||
       /\b(?:total\s+a\s+pagar|importe\s+total|lidl\s*plus|promo\s+lidl|recibo\s+para|ahorro\s+total|m[eé]todo\s+de\s+pago)\b/i.test(t);
   }
   function moneyAtEnd(s) {
