@@ -21,7 +21,12 @@
       '<label>Producto</label><input data-i="' + i + '" data-k="name" value="' + safe(r.name) + '" autocomplete="off">' +
       '<div class="two"><div><label>Precio línea (€)</label><input data-i="' + i + '" data-k="price" type="number" min="0" step="0.01" value="' + safe(r.price) + '"></div>' +
       '<div><label>Cantidad</label><input data-i="' + i + '" data-k="qty" type="number" min="0.001" step="any" value="' + safe(r.qty) + '"></div></div>' +
+      '<label>Tipo de producto</label><select data-i="' + i + '" data-k="category">' +
+      ['Alimentación','Limpieza','Higiene','Otros'].map(v => '<option' + ((r.category || 'Alimentación') === v ? ' selected' : '') + '>' + v + '</option>').join('') + '</select>' +
       '<label>Unidad / formato (opcional)</label><input data-i="' + i + '" data-k="unit" value="' + safe(r.unit || '') + '" placeholder="unidades, pack de 6…">' +
+      '<div class="two"><div><label>Fecha de caducidad / consumo preferente</label><input data-i="' + i + '" data-k="expiry" type="date" value="' + safe(r.expiry || '') + '"' + ((r.category || 'Alimentación') === 'Alimentación' ? '' : ' disabled') + '></div>' +
+      '<div><label>Tipo de fecha</label><select data-i="' + i + '" data-k="etype"' + ((r.category || 'Alimentación') === 'Alimentación' ? '' : ' disabled') + '><option' + ((r.etype || 'Caducidad') === 'Caducidad' ? ' selected' : '') + '>Caducidad</option><option' + (r.etype === 'Consumo preferente' ? ' selected' : '') + '>Consumo preferente</option></select></div></div>' +
+      '<small>' + ((r.category || 'Alimentación') === 'Alimentación' ? 'Para añadir alimentos al inventario, indica su fecha. Así podremos avisarte y priorizar los que caduquen antes.' : 'Los productos de limpieza no necesitan fecha de caducidad en el inventario.') + '</small>' +
       '<label><input type="checkbox" data-i="' + i + '" data-k="stock" ' + (r.stock ? 'checked' : '') + ' style="width:auto;min-height:auto"> Añadir al inventario al guardar</label>' +
       '<button type="button" class="alt" data-remove="' + i + '">Eliminar línea</button></article>'
     ).join('');
@@ -29,6 +34,10 @@
       const i = Number(el.dataset.i), key = el.dataset.k;
       if (!rows[i]) return;
       rows[i][key] = key === 'stock' ? el.checked : el.value;
+      if (key === 'category') {
+        if (el.value !== 'Alimentación') { rows[i].expiry = ''; rows[i].etype = 'Caducidad'; }
+        drawRows();
+      }
     }));
     host.querySelectorAll('[data-remove]').forEach(el => el.addEventListener('click', () => {
       rows.splice(Number(el.dataset.remove), 1); drawRows();
@@ -97,7 +106,7 @@
     function add(name, price, qty, confidence) {
       const clean = tidyName(name);
       if (clean.length < 2 || !/[A-Za-zÀ-ÿ]{2}/.test(clean) || isNoise(clean)) return false;
-      found.push({name:clean, qty:qty || 1, price:price || '', unit:'', stock:false, confidence});
+      found.push({name:clean, qty:qty || 1, price:price || '', unit:'', category:'Alimentación', expiry:'', etype:'Caducidad', stock:false, confidence});
       return true;
     }
     function flushPending() {
@@ -183,12 +192,19 @@
   function fillReceiptMetadata(text) {
     const date = text.match(/\b(\d{2})[/. -](\d{2})[/. -](\d{4})\b/);
     if (date && $('receiptDate') && !$('receiptDate').value) $('receiptDate').value = date[3] + '-' + date[2] + '-' + date[1];
-    const totals = [...text.matchAll(/(?:TOTAL\s+A\s+PAGAR|IMPORTE\s+TOTAL|TOTAL)[^\d]{0,24}(\d{1,4}[,.]\d{2})/gi)];
-    if (totals.length && $('receiptTotal')) $('receiptTotal').value = totals[totals.length - 1][1].replace(',', '.');
-    const discount = text.match(/(?:DESCUENTO|AHORRO|LIDL\s*PLUS)[^\d]{0,25}[- ]?(\d{1,3}[,.]\d{2})/i);
-    if (discount && $('receiptDiscount')) $('receiptDiscount').value = discount[1].replace(',', '.');
+    // No adivinar el total a partir de cualquier cifra: solo etiquetas inequívocas.
+    const totalPatterns = [
+      /(?:TOTAL\s+A\s+PAGAR|IMPORTE\s+TOTAL)[^\d]{0,30}(\d{1,4}[,.]\d{2})/i,
+      /^\s*TOTAL\s*(?:EUR|€)?\s*[:\-]?\s*(\d{1,4}[,.]\d{2})\s*$/im
+    ];
+    let total = null;
+    for (const pattern of totalPatterns) { const m = text.match(pattern); if (m) { total = m[1]; break; } }
+    if (total && $('receiptTotal') && !$('receiptTotal').value) $('receiptTotal').value = total.replace(',', '.');
+    // Lidl Plus no es necesariamente un descuento: solo aceptar una etiqueta explícita.
+    const discount = text.match(/(?:DESCUENTO|AHORRO(?:\s+TOTAL)?)[^\d]{0,25}[- ]?(\d{1,3}[,.]\d{2})/i);
+    if (discount && $('receiptDiscount') && (!$('receiptDiscount').value || $('receiptDiscount').value === '0')) $('receiptDiscount').value = discount[1].replace(',', '.');
     if ($('receiptStore') && !$('receiptStore').value) {
-      const head = text.slice(0, 500);
+      const head = text.slice(0, 800);
       const store = head.match(/\b(LIDL|MERCADONA|CARREFOUR|ALDI|DIA|CONSUM|BONPREU|CAPRABO|EROSKI)\b/i);
       if (store) $('receiptStore').value = store[1].toUpperCase();
     }
@@ -226,15 +242,17 @@
       message(error && error.message ? error.message : 'Ha ocurrido un error al leer el ticket. Inténtalo de nuevo.');
     } finally { if (button) button.disabled = false; }
   }
-  function addLine() { rows.push({name:'',qty:1,price:'',unit:'',stock:false,confidence:null}); drawRows(); }
+  function addLine() { rows.push({name:'',qty:1,price:'',unit:'',category:'Alimentación',expiry:'',etype:'Caducidad',stock:false,confidence:null}); drawRows(); }
 
   function saveReceipt() {
     const store = $('receiptStore').value.trim(), date = $('receiptDate').value;
     const total = Number($('receiptTotal').value), discount = Number($('receiptDiscount').value || 0);
-    if (!date || !Number.isFinite(total) || total < 0) { message('Indica una fecha y un total válido antes de guardar.'); return; }
+    if (!date || !Number.isFinite(total) || total <= 0) { message('Indica una fecha y un total válido mayor que cero antes de guardar.'); return; }
     const named = rows.filter(r => String(r.name || '').trim() && Number(r.qty) > 0);
     const missingPrice = named.filter(r => String(r.price == null ? '' : r.price).trim() === '' || !Number.isFinite(Number(r.price)) || Number(r.price) < 0);
     if (missingPrice.length) { message('Hay ' + missingPrice.length + ' línea(s) sin precio válido. Complétalas o elimínalas antes de guardar.'); return; }
+    const missingExpiry = named.filter(r => r.stock && (r.category || 'Alimentación') === 'Alimentación' && !r.expiry);
+    if (missingExpiry.length) { message('Indica la fecha de caducidad o consumo preferente de los alimentos que vas a añadir al inventario.'); return; }
     if (!named.length) { message('Añade al menos una línea con producto y precio.'); return; }
     db.receipts = db.receipts || [];
     db.receipts.push({id:uid(),store,date,total,discount,lines:named.map(r=>({...r,name:String(r.name).trim(),qty:Number(r.qty),price:Number(r.price),stock:!!r.stock}))});
@@ -243,11 +261,11 @@
       const name = line.name;
       let product = db.products.find(p => norm(p.name) === norm(name));
       if (!product) {
-        product = {id:uid(),name,cat:'Alimentación',loc:'Despensa',unit:line.unit || 'unidades',min:0,target:0};
+        product = {id:uid(),name,cat:line.category || 'Alimentación',loc:(line.category || 'Alimentación') === 'Limpieza' ? 'Limpieza' : (line.category || 'Alimentación') === 'Higiene' ? 'Baño' : 'Despensa',unit:line.unit || 'unidades',min:0,target:0};
         db.products.push(product);
       }
       const qty = Number(line.qty);
-      db.lots.push({id:uid(),pid:product.id,qty,initial:qty,date,expiry:'',etype:'Consumo preferente',cost:Number(line.price),origin:'Compra'});
+      db.lots.push({id:uid(),pid:product.id,qty,initial:qty,date,expiry:line.expiry || '',etype:line.etype || 'Caducidad',cost:Number(line.price),origin:'Compra'});
       db.moves.push({id:uid(),pid:product.id,date,qty,reason:'Entrada: Compra'});
       if (db.shopDone) delete db.shopDone[product.id];
       if (db.snooze) delete db.snooze[product.id];
