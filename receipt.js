@@ -50,7 +50,7 @@
   function isNoise(s) {
     const t = normalizeLine(s).toLocaleLowerCase('es');
     if (!t || /^[\d\s.,:/€-]+$/.test(t)) return true;
-    return /^(?:total|subtotal|iva|base imponible|descuento|ahorro|tarjeta|efectivo|cambio|gracias|lidl\s*plus|promo|art[ií]culos?|unidades?|fecha|hora|cajero|ticket|factura|operaci[oó]n|www\.|https?:|calle\b|avda?\.?\b|avenida\b|plaza\b|c[oó]digo|tel[eé]fono\b|nif\b|cif\b|comercio\b|num\.?\s|m[eé]todo de pago|venta\b|recibo\b|atenci[oó]n|devoluci[oó]n|ahorro total|con\s+lidl|lidl\s*pay)\b/i.test(t) ||
+    return /^(?:total|tota|subtotal|iva|base imponible|descuento|ahorro|tarjeta|efectivo|cambio|gracias|lidl\\s*plus|promo|art[ií]culos?|unidades?|fecha|hora|cajero|ticket|factura|operaci[oó]n|www\.|https?:|calle\b|avda?\.?\b|avenida\b|plaza\b|c[oó]digo|tel[eé]fono\b|nif\b|cif\b|comercio\b|num\.?\s|m[eé]todo de pago|venta\b|recibo\b|atenci[oó]n|devoluci[oó]n|ahorro total|con\s+lidl|lidl\s*pay)\b/i.test(t) ||
       /\b(?:total\s+a\s+pagar|importe\s+total|lidl\s*plus|promo\s+lidl|recibo\s+para|ahorro\s+total|m[eé]todo\s+de\s+pago)\b/i.test(t);
   }
   function moneyAtEnd(s) {
@@ -72,15 +72,7 @@
       .trim();
   }
   function buildOCRLines(data) {
-    // Tesseract entrega líneas y cajas. La caja permite ordenar y agrupar por filas físicas.
-    if (data && Array.isArray(data.lines) && data.lines.length) {
-      return data.lines.map(line => ({
-        text: normalizeLine(line.text),
-        confidence: Number.isFinite(line.confidence) ? line.confidence : null,
-        top: line.bbox && Number.isFinite(line.bbox.y0) ? line.bbox.y0 : 0,
-        left: line.bbox && Number.isFinite(line.bbox.x0) ? line.bbox.x0 : 0
-      })).filter(x => x.text);
-    }
+    // Prioriza la geometría de palabras cuando el OCR devuelve una única línea enorme.
     if (data && Array.isArray(data.words) && data.words.length) {
       const groups = new Map();
       data.words.forEach(w => {
@@ -88,77 +80,88 @@
         if (!groups.has(key)) groups.set(key, {words:[], top:w.bbox ? w.bbox.y0 : 0, left:w.bbox ? w.bbox.x0 : 0});
         groups.get(key).words.push(w);
       });
-      return Array.from(groups.values()).map(g => ({
+      const wordLines = Array.from(groups.values()).map(g => ({
         text: normalizeLine(g.words.sort((a,b) => (a.bbox?.x0 || 0) - (b.bbox?.x0 || 0)).map(w => w.text).join(' ')),
         confidence: g.words.reduce((a,w) => a + (Number(w.confidence) || 0), 0) / g.words.length,
         top:g.top, left:g.left
       })).sort((a,b) => a.top-b.top || a.left-b.left);
+      if (wordLines.length > 1) return wordLines.filter(x => x.text);
     }
-    return String(data && data.text || '').split(/\r?\n/).map(text => ({text:normalizeLine(text),confidence:null,top:0,left:0})).filter(x=>x.text);
+    if (data && Array.isArray(data.lines) && data.lines.length > 1) {
+      return data.lines.map(line => ({
+        text: normalizeLine(line.text),
+        confidence: Number.isFinite(line.confidence) ? line.confidence : null,
+        top: line.bbox && Number.isFinite(line.bbox.y0) ? line.bbox.y0 : 0,
+        left: line.bbox && Number.isFinite(line.bbox.x0) ? line.bbox.x0 : 0
+      })).filter(x => x.text);
+    }
+    // Si Tesseract entrega el texto completo con saltos, no lo tratamos como una sola fila.
+    const raw = String(data && data.text || '');
+    const textLines = raw.split(/\r?\n/).map(text => ({text:normalizeLine(text),confidence:null,top:0,left:0})).filter(x=>x.text);
+    if (textLines.length > 1) return textLines;
+    if (data && Array.isArray(data.lines) && data.lines.length) {
+      return data.lines.map(line => ({text:normalizeLine(line.text),confidence:Number.isFinite(line.confidence) ? line.confidence : null,top:line.bbox?.y0 || 0,left:line.bbox?.x0 || 0})).filter(x=>x.text);
+    }
+    return textLines;
   }
 
   function parseLines(data) {
     const lines = buildOCRLines(data);
     const found = [];
     const unmatched = [];
-    let pending = null;
+    let lastProduct = null;
 
     function add(name, price, qty, confidence) {
       const clean = tidyName(name);
-      if (clean.length < 2 || !/[A-Za-zÀ-ÿ]{2}/.test(clean) || isNoise(clean)) return false;
-      found.push({name:clean, qty:qty || 1, price:price || '', unit:'', category:'Alimentación', expiry:'', etype:'Caducidad', stock:false, confidence});
-      return true;
-    }
-    function flushPending() {
-      if (pending) unmatched.push(pending.text);
-      pending = null;
+      if (clean.length < 2 || !/[A-Za-zÀ-ÿ]{2}/.test(clean) || isNoise(clean)) return null;
+      const row = {name:clean, qty:qty || 1, price:price || '', unit:'', category:'Alimentación', expiry:'', etype:'Caducidad', stock:false, confidence};
+      found.push(row);
+      lastProduct = row;
+      return row;
     }
 
     for (const item of lines) {
-      const line = item.text;
-      if (isNoise(line)) { 
-        if (/\b(?:total|subtotal|importe|lidl\s*plus|descuento|ahorro|recibo|gracias|devoluci[oó]n)\b/i.test(line)) flushPending();
-        continue;
-      }
+      const line = normalizeLine(item.text);
+      if (!line || isNoise(line)) continue;
 
-      const amount = moneyAtEnd(line);
-      if (amount) {
-        const before = tidyName(line.slice(0, amount.index));
-        if (before && !isNoise(before)) {
-          // Una fila puede contener nombre y precio juntos.
-          let name = before;
-          if (pending && pending.text && pending.text.length > 2) {
-            name = pending.text + ' ' + before;
-            const confs = [pending.confidence, item.confidence].filter(Number.isFinite);
-            pending = null;
-            add(name, amount.value, quantityFrom(line), confs.length ? Math.min(...confs) : null);
-          } else {
-            add(name, amount.value, quantityFrom(line), item.confidence);
-          }
-        } else if (pending) {
-          // En muchos tickets Lidl el nombre y el precio se imprimen en dos renglones.
-          add(pending.text, amount.value, quantityFrom(line), pending.confidence == null ? item.confidence : Math.min(pending.confidence, item.confidence == null ? pending.confidence : item.confidence));
-          pending = null;
+      // Detalle de cantidad/precio unitario: "2X 1,75 EUR UN" => 3,50 €.
+      const unit = line.match(/^(\d+(?:[,.]\d+)?)\s*[x×]\s*(\d{1,3}[,.]\d{2})\s*(?:EUR|€)?(?:\s|$)/i);
+      if (unit) {
+        const qty = Number(unit[1].replace(',', '.'));
+        const unitPrice = Number(unit[2].replace(',', '.'));
+        if (lastProduct && !lastProduct.price) {
+          lastProduct.qty = qty;
+          lastProduct.price = (qty * unitPrice).toFixed(2);
+          if (item.confidence != null && lastProduct.confidence != null) lastProduct.confidence = Math.min(lastProduct.confidence, item.confidence);
         } else {
           unmatched.push(line);
         }
         continue;
       }
 
-      // Renglón sin precio: conservarlo como posible descripción para la siguiente fila de importe.
-      if (pending) {
-        // Si hay dos descripciones consecutivas, unirlas: algunos nombres ocupan más de una línea.
-        pending.text = tidyName(pending.text + ' ' + line);
-        if (pending.confidence != null && item.confidence != null) pending.confidence = Math.min(pending.confidence, item.confidence);
-      } else {
-        pending = {text:tidyName(line), confidence:item.confidence};
+      // Precio al final de la misma línea. No inferimos decimales si el OCR los ha perdido.
+      const amount = line.match(/(?:^|\s)(\d{1,4})\s*[,.\/，]\s*(\d{2})(?:\s*€|\s*EUR)?\s*$/i);
+      if (amount) {
+        const price = Number(amount[1] + '.' + amount[2]).toFixed(2);
+        const name = tidyName(line.slice(0, amount.index));
+        if (name && !isNoise(name)) add(name, price, 1, item.confidence);
+        else if (lastProduct && !lastProduct.price) lastProduct.price = price;
+        else unmatched.push(line);
+        continue;
+      }
+
+      // Cada renglón de producto se mantiene separado. Nunca concatenamos una lista
+      // entera de descripciones por esperar a que aparezca un importe.
+      const clean = tidyName(line);
+      if (clean && !isNoise(clean) && /[A-Za-zÀ-ÿ]{2}/.test(clean)) {
+        const row = add(clean, '', quantityFrom(line), item.confidence);
+        if (!row) unmatched.push(line);
       }
     }
-    flushPending();
+
     lastUnmatched = unmatched;
     return found;
   }
-
   async function loadOCR() {
     if (window.Tesseract) return window.Tesseract;
     message('Cargando el motor OCR…');
