@@ -42,7 +42,7 @@
   }
   function parseLines(text) {
     const result = [];
-    const ignored = /^(?:total|subtotal|iva|base imponible|descuento|ahorro|tarjeta|efectivo|cambio|gracias|lidl plus|art[ií]culos?|unidades?|fecha|hora|cajero|ticket|factura|operaci[oó]n|www\.|https?:)/i;
+    const ignored = /^(?:total|subtotal|iva|base imponible|descuento|ahorro|tarjeta|efectivo|cambio|gracias|lidl plus|art[ií]culos?|unidades?|fecha|hora|cajero|ticket|factura|operaci[oó]n|www\.|https?:|c\/|calle\b|avda?\.?\b|avenida\b|plaza\b|cp\b|tel[eé]fono\b|nif\b|cif\b)/i;
     const clean = value => value
       .replace(/[|_]+/g, ' ')
       .replace(/^[^A-Za-zÀ-ÿ0-9]+/, '')
@@ -50,9 +50,11 @@
       .replace(/[.,:;]+$/, '')
       .trim();
     const lines = text.split(/\r?\n/).map(x => x.trim()).filter(Boolean);
+
     for (let i = 0; i < lines.length; i++) {
-      let line = lines[i];
+      const line = lines[i];
       if (ignored.test(line)) continue;
+
       let amount = parseAmount(line);
       let name = '';
       if (amount) {
@@ -61,23 +63,25 @@
         if (cut < 0) cut = line.lastIndexOf(amount);
         name = clean(line.slice(0, cut));
       } else {
-        name = clean(line);
+        // En algunos tickets, nombre y precio aparecen en renglones consecutivos.
         const next = lines[i + 1] || '';
         const nextAmount = parseAmount(next);
-        if (nextAmount && !/[A-Za-zÀ-ÿ]{3,}/.test(next.replace(/[0-9€.,\s]/g, ''))) {
-          amount = nextAmount;
-          i++;
-        }
+        if (!nextAmount) continue;
+        name = clean(line);
+        amount = nextAmount;
+        i++;
       }
+
       name = name.replace(/\b(?:EUR|EURO)\b/gi, '').trim();
       if (name.length < 3 || !/[A-Za-zÀ-ÿ]{2}/.test(name) || ignored.test(name)) continue;
-      if (/^(?:pvp|precio|importe|cantidad|descripci[oó]n)$/i.test(name)) continue;
+      if (/^(?:pvp|precio|importe|cantidad|descripci[oó]n|lidl|mercadona|carrefour|aldi|bonpreu|consum|caprabo)$/i.test(name)) continue;
+      if (/^\d{4,}\b/.test(name) || /\b\d{5}\b/.test(name)) continue;
+      if (/^(?:c\/|calle\b|avda?\.?\b|avenida\b|plaza\b)/i.test(name)) continue;
       if (result.some(x => x.name.toLocaleLowerCase('es') === name.toLocaleLowerCase('es'))) continue;
-      result.push({name, qty: 1, price: amount || '', unit: '', stock: false});
+      result.push({name, qty:1, price:amount, unit:'', stock:false});
     }
     return result;
   }
-
   async function loadOCR() {
     if (window.Tesseract) return window.Tesseract;
     message('Conectando con el lector OCR…');
