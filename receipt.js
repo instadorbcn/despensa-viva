@@ -264,6 +264,7 @@
         product = {id:uid(),name,cat:line.category || 'Alimentación',loc:(line.category || 'Alimentación') === 'Limpieza' ? 'Limpieza' : (line.category || 'Alimentación') === 'Higiene' ? 'Baño' : 'Despensa',unit:line.unit || 'unidades',min:0,target:0};
         db.products.push(product);
       }
+      if (line.category) product.cat = line.category;
       const qty = Number(line.qty);
       db.lots.push({id:uid(),pid:product.id,qty,initial:qty,date,expiry:line.expiry || '',etype:line.etype || 'Caducidad',cost:Number(line.price),origin:'Compra'});
       db.moves.push({id:uid(),pid:product.id,date,qty,reason:'Entrada: Compra'});
