@@ -63,7 +63,11 @@
         if (/^(?:NIF|CIF)\b/i.test(line)) inProducts = true;
         continue;
       }
-      if (/^(?:POTAL|TOTAL|IMPORTE|LIDL PAY|COMERCIO|NUM\.|METODO|M[EÉ]TODO|FECHA|HORA|CAJA|VENTA|RECIBO|AHORRO|GRACIAS|ATENCI[ÓO]N|DEVOLUCIONS?)/i.test(line)) break;
+      // El OCR puede añadir símbolos o letras antes de los rótulos del pie del ticket.
+      // Buscar los marcadores en cualquier posición evita convertir pagos y textos legales en productos.
+      if (/\b(?:POTAL|TOTAL|IMPORTE|LIDL\s*PAY|COMERCIO|NUM\s*\.|METODO|M[EÉ]TODO|FECHA|HORA|CAJA|VENTA|RECIBO\s+PARA|AHORRO\s+TOTAL|GRACIAS|ATENCI[ÓO]N|DEVOLUCIONS?)\b/i.test(line)) break;
+      // "Con Lidl Plus" suele aparecer como línea de descuento, no como producto.
+      if (/\b(?:LIDL\s*PLUS|PROMO\s+LIDL|CON\s+LIDL)\b/i.test(line)) continue;
       if (ignored.test(line)) continue;
 
       // Formato de cantidad x precio unitario en la línea inmediatamente posterior.
