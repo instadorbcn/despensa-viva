@@ -1,5 +1,5 @@
-const CACHE = 'despensa-viva-pwa-v2-1-3';
-const FILES = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png', './receipt.js?v=2020', './recipes.js?v=2103'];
+const CACHE = 'despensa-viva-pwa-v2-1-4';
+const FILES = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png', './receipt.js?v=2020', './recipes.js?v=2104'];
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(FILES)).then(() => self.skipWaiting()));
 });
