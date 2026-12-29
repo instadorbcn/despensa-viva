@@ -1,0 +1,18 @@
+Despensa Viva - fotografias del recetario
+Copia los 14 archivos .webp dentro de la carpeta images/recipes/ del repositorio.
+Las imagenes son propias, generadas para este proyecto y optimizadas en formato WebP.
+
+entrecot-ajo.webp — Entrecot a la plancha con mantequilla de ajo
+ternera-champinones.webp — Filetes de ternera con champiñones cremosos
+pollo-plancha-calabacin.webp — Pollo a la plancha con calabacín dorado
+chuletas-judias.webp — Chuletas de cerdo con judías verdes
+lomo-champinones.webp — Lomo de cerdo con salsa de champiñones
+burger-sin-pan.webp — Hamburguesa al plato con queso y ensalada
+albondigas-keto.webp — Albóndigas rápidas en salsa de tomate
+calabacines-rellenos.webp — Calabacines rellenos de carne y queso
+revuelto-keto.webp — Revuelto keto de bacon y queso
+pollo-caprese.webp — Pollo caprese con tomate y mozzarella
+gambas-ajillo.webp — Gambas al ajillo con calabacín
+berenjena-gratinada.webp — Berenjena gratinada con carne picada
+ensalada-keto-pollo.webp — Ensalada keto de pollo y aguacate
+pavo-plancha-champinones.webp — Pavo a la plancha con champiñones
