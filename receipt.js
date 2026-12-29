@@ -43,7 +43,7 @@
       '<label>Ubicación</label><select data-i="' + i + '" data-k="loc">' +
       ['Nevera','Despensa','Congelador','Baño','Limpieza','Otro'].map(v => '<option' + ((r.loc || 'Despensa') === v ? ' selected' : '') + '>' + v + '</option>').join('') + '</select>' +
       '<label>Unidad / formato (opcional)</label><input data-i="' + i + '" data-k="unit" value="' + safe(r.unit || '') + '" placeholder="unidades, pack de 6…">' +
-      '<div class="two"><div><label>Fecha de caducidad / consumo preferente</label><input data-i="' + i + '" data-k="expiry" type="date" value="' + safe(r.expiry || '') + '"' + ((r.category || 'Alimentación') === 'Alimentación' ? '' : ' disabled') + '></div>' +
+      '<div class="two"><div><label>Fecha de caducidad / consumo preferente (opcional)</label><input data-i="' + i + '" data-k="expiry" type="date" value="' + safe(r.expiry || '') + '"' + ((r.category || 'Alimentación') === 'Alimentación' ? '' : ' disabled') + '></div>' +
       '<div><label>Tipo de fecha</label><select data-i="' + i + '" data-k="etype"' + ((r.category || 'Alimentación') === 'Alimentación' ? '' : ' disabled') + '><option' + ((r.etype || 'Caducidad') === 'Caducidad' ? ' selected' : '') + '>Caducidad</option><option' + (r.etype === 'Consumo preferente' ? ' selected' : '') + '>Consumo preferente</option></select></div></div>' +
       '<small>' + ((r.category || 'Alimentación') === 'Alimentación' ? 'Para añadir alimentos al inventario, indica su fecha. Así podremos avisarte y priorizar los que caduquen antes.' : 'Los productos de limpieza no necesitan fecha de caducidad en el inventario.') + '</small>' +
       '<label><input type="checkbox" data-i="' + i + '" data-k="stock" ' + (r.stock ? 'checked' : '') + ' style="width:auto;min-height:auto"> Añadir al inventario al guardar</label>' +
@@ -257,12 +257,7 @@
         const field=host&&host.querySelector('[data-i="'+bad.index+'"][data-k="price"]');
         saveError('No se ha guardado. Revisa el precio de la línea '+(bad.index+1)+': '+String(bad.r.name).trim()+'. Acepto coma o punto, por ejemplo 3,50 o 3.50.', field); return;
       }
-      const missingExpiry=named.map((r)=>({r,index:rows.indexOf(r)})).filter(x=>x.r.stock && (x.r.category||'Alimentación')==='Alimentación' && !x.r.expiry);
-      if(missingExpiry.length) {
-        const bad=missingExpiry[0];
-        const field=host&&host.querySelector('[data-i="'+bad.index+'"][data-k="expiry"]');
-        saveError('No se ha guardado. Falta la fecha de caducidad/consumo preferente de la línea '+(bad.index+1)+': '+String(bad.r.name).trim()+'. Añádela o desmarca «Añadir al inventario» si solo quieres guardar el gasto.', field); return;
-      }
+      // La fecha de caducidad es opcional, también en tickets.
       if(!named.length) { saveError('No se ha guardado: añade al menos una línea con producto y precio.'); return; }
       db.receipts=db.receipts||[]; db.receiptAliases=db.receiptAliases||{};
       db.lots=db.lots||[]; db.moves=db.moves||[]; db.products=db.products||[];
